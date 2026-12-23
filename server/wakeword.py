@@ -53,7 +53,7 @@ COMMAND_VERBS = {
     "switch", "resume", "star", "queue", "blame", "try", "spin", "nope",
     "generate", "make", "create", "build", "compose", "riff", "write",
     "synthesize", "keep", "save", "trash", "delete", "ban", "unpause",
-    "segue", "something",
+    "segue", "something", "remix", "improvise", "jam",
 }
 MIN_WORD_CONF = 0.50
 MIN_AVG_CONF = 0.62

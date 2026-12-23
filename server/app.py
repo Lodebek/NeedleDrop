@@ -185,6 +185,7 @@ class GenerateBody(BaseModel):
     duration_sec: int = 90
     explicit_duration: bool = False
     continuous: bool = True
+    after_current: bool = False
 
 
 @app.get("/api/status")
@@ -286,12 +287,32 @@ def generate_track(body: GenerateBody) -> dict[str, Any]:
         duration_sec=body.duration_sec,
         explicit_duration=body.explicit_duration,
         continuous=body.continuous,
+        after_current=body.after_current,
     )
 
 
 @app.post("/api/generate/stop")
 def stop_generate() -> dict[str, Any]:
     return generator.stop_radio("user_stop")
+
+
+@app.get("/api/favorites")
+def list_favorites() -> dict[str, Any]:
+    return {"tracks": generator.list_favorites()}
+
+
+@app.get("/api/favorites/{fav_id}/audio")
+def stream_favorite(fav_id: str, request: Request):
+    found = generator.get_favorite_audio_path(fav_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Favorite track not found")
+    path_str, ext = found
+    return _stream_audio_file(path_str, ext, request)
+
+
+@app.delete("/api/favorites/{fav_id}")
+def delete_favorite(fav_id: str) -> dict[str, Any]:
+    return generator.delete_favorite(fav_id)
 
 
 @app.get("/api/generated/{gen_id}")

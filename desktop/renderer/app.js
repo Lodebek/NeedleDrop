@@ -60,6 +60,8 @@ let aiRadioActive = false;
 let aiRadioEpoch = 0;
 let aiRadioTitle = "";
 let waitingForAiTrack = false;
+let drawerTab = "queue"; // "queue" | "favs"
+let favorites = [];
 
 // Web Audio graph
 let audioCtx = null;
@@ -105,12 +107,34 @@ function setMarquee(text) {
 
 const nopeBtn = document.getElementById("nopeBtn");
 const starBtn = document.getElementById("starBtn");
+const riffBtn = document.getElementById("riffBtn");
+const tabQueueBtn = document.getElementById("tabQueueBtn");
+const tabFavsBtn = document.getElementById("tabFavsBtn");
+
+function syncRiffButton() {
+  if (!riffBtn) return;
+  if (aiRadioActive) {
+    riffBtn.textContent = "■ STOP AI";
+    riffBtn.classList.add("radio-on");
+    riffBtn.title = "Stop endless AI Radio";
+  } else {
+    riffBtn.textContent = "⚡ RIFF";
+    riffBtn.classList.remove("radio-on");
+    riffBtn.title = "Riff on current track (queues AI radio up next)";
+  }
+}
 
 function updateTrackUI(track) {
   if (!track) return;
   const label = `${track.artist} — ${track.title}`;
   setMarquee(label);
-  if (track.is_generated) {
+  if (track.is_favorite) {
+    fmtChip.textContent = "AI FAV";
+    kbpsChip.textContent = track.bpm ? `${track.bpm} BPM` : "SAVED AI";
+    yearChip.textContent = track.year || "SAVED";
+    if (starBtn) starBtn.textContent = "★ SAVED";
+    if (nopeBtn) nopeBtn.textContent = "✕ SKIP";
+  } else if (track.is_generated) {
     fmtChip.textContent = "AI GEN";
     kbpsChip.textContent = track.bpm ? `${track.bpm} BPM` : "ACE-STEP";
     yearChip.textContent = "NEW";
@@ -128,6 +152,41 @@ function updateTrackUI(track) {
 
 function renderPlaylist() {
   playlistEl.innerHTML = "";
+  if (drawerTab === "favs") {
+    if (favorites.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "pl-empty";
+      empty.textContent = "No saved AI tracks yet — hit ★ KEEP AI while one plays!";
+      playlistEl.appendChild(empty);
+      return;
+    }
+    favorites.forEach((t, idx) => {
+      const row = document.createElement("div");
+      row.className = "pl-item" + (currentTrack && t.id === currentTrack.id ? " active" : "");
+      const metaParts = [];
+      if (t.bpm) metaParts.push(`${t.bpm} BPM`);
+      if (t.duration_sec) metaParts.push(fmtTime(t.duration_sec));
+      const metaText = metaParts.join(" · ") || "AI FAV";
+      row.innerHTML = `<span class="pl-name">${idx + 1}. ${escapeHtml(t.title)}</span><span class="pl-meta">${escapeHtml(metaText)}</span><button type="button" class="pl-del" title="Delete saved AI favorite">×</button>`;
+      row.ondblclick = (ev) => {
+        if (ev.target && ev.target.classList.contains("pl-del")) return;
+        queue = [...favorites];
+        playTrack(t, idx);
+      };
+      row.querySelector(".pl-del").onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          await apiJson(`/api/favorites/${t.fav_id}`, { method: "DELETE" });
+          toast(`Deleted favorite: ${t.title}`);
+          await loadFavorites();
+        } catch (e) {
+          toast("Delete error: " + e.message);
+        }
+      };
+      playlistEl.appendChild(row);
+    });
+    return;
+  }
   queue.forEach((t, idx) => {
     const row = document.createElement("div");
     row.className = "pl-item" + (currentTrack && t.id === currentTrack.id ? " active" : "");
@@ -136,6 +195,23 @@ function renderPlaylist() {
     row.ondblclick = () => playTrack(t, idx);
     playlistEl.appendChild(row);
   });
+}
+
+async function loadFavorites() {
+  try {
+    const res = await apiJson("/api/favorites");
+    favorites = res.tracks || [];
+    if (tabFavsBtn) tabFavsBtn.textContent = `★ AI FAVS (${favorites.length})`;
+    if (drawerTab === "favs") renderPlaylist();
+  } catch (_) {}
+}
+
+function setDrawerTab(tab) {
+  drawerTab = tab === "favs" ? "favs" : "queue";
+  if (tabQueueBtn) tabQueueBtn.classList.toggle("active", drawerTab === "queue");
+  if (tabFavsBtn) tabFavsBtn.classList.toggle("active", drawerTab === "favs");
+  if (drawerTab === "favs") loadFavorites();
+  else renderPlaylist();
 }
 
 function escapeHtml(s) {
@@ -223,6 +299,11 @@ async function handleNope(isBan = false) {
     await ensureQueueAndPlay();
     return;
   }
+  if (currentTrack.is_favorite) {
+    toast("Skipped saved favorite.");
+    await playNext(false);
+    return;
+  }
   if (currentTrack.is_generated) {
     const genId = currentTrack.gen_id;
     toast("✕ Trashed AI track — moving on...");
@@ -260,11 +341,19 @@ async function handleNope(isBan = false) {
 
 async function handleStar() {
   if (!currentTrack) return;
+  if (currentTrack.is_favorite) {
+    toast("Already saved in ★ AI FAVS!");
+    return;
+  }
   if (currentTrack.is_generated) {
     try {
       const res = await apiJson(`/api/generated/${currentTrack.gen_id}/keep`, { method: "POST" });
-      if (res && res.ok) toast("★ SAVED AI track to data/favorites/!");
-      else toast("Keep error: " + ((res && res.error) || "failed"));
+      if (res && res.ok) {
+        toast("★ SAVED AI track to ★ AI FAVS!");
+        loadFavorites();
+      } else {
+        toast("Keep error: " + ((res && res.error) || "failed"));
+      }
     } catch (e) {
       toast("Keep error: " + e.message);
     }
@@ -321,18 +410,25 @@ async function runDjCommand(text, altText = "") {
     } else if (res.control_action === "stop_generate") {
       aiRadioActive = false;
       waitingForAiTrack = false;
+      syncRiffButton();
       await apiJson("/api/generate/stop", { method: "POST" }).catch(() => {});
-      sessionLabelEl.textContent = "QUEUE";
+      sessionLabelEl.textContent = "";
       toast("Stopped AI Radio — say what to play next or hit ▶ for library.");
       return;
     } else if (res.control_action === "generate") {
       const plan = res.plan || {};
       const gTitle = plan.gen_title || "AI Track";
+      const useAfterCurrent = Boolean(plan.after_current && currentTrack && !audio.paused);
       aiRadioActive = true;
       aiRadioTitle = gTitle;
       waitingForAiTrack = false;
-      sessionLabelEl.textContent = `⚡ AI RADIO: ${gTitle.toUpperCase()}`;
-      toast(`⚡ Starting AI Radio: ${gTitle}...`);
+      syncRiffButton();
+      sessionLabelEl.textContent = useAfterCurrent ? `NEXT: ${gTitle.toUpperCase()}` : `AI: ${gTitle.toUpperCase()}`;
+      toast(
+        useAfterCurrent
+          ? `⚡ Riffing up next: ${gTitle} (finishes while this track plays)...`
+          : `⚡ Starting AI Radio: ${gTitle}...`
+      );
       try {
         const gRes = await apiJson("/api/generate", {
           method: "POST",
@@ -343,23 +439,27 @@ async function runDjCommand(text, altText = "") {
             duration_sec: plan.duration_sec || 90,
             explicit_duration: Boolean(plan.explicit_duration),
             continuous: true,
+            after_current: useAfterCurrent,
           }),
         });
         if (!gRes || gRes.ok === false) {
           aiRadioActive = false;
+          syncRiffButton();
           toast("AI Gen error: " + ((gRes && gRes.error) || "unavailable"));
         } else if (gRes.epoch) {
           aiRadioEpoch = gRes.epoch;
         }
       } catch (e) {
         aiRadioActive = false;
+        syncRiffButton();
         toast("AI Gen error: " + e.message);
       }
       return;
     }
     aiRadioActive = false;
     waitingForAiTrack = false;
-    sessionLabelEl.textContent = (res.session_label || "QUEUE").toUpperCase();
+    syncRiffButton();
+    sessionLabelEl.textContent = (res.session_label || "").toUpperCase();
     if (res.tracks && res.tracks.length > 0) {
       queue = res.tracks;
       await playTrack(queue[0], 0);
@@ -378,7 +478,7 @@ async function cycleMode() {
       body: JSON.stringify({ mode: next }),
     });
     vibeMode = res.mode;
-    modeBtn.textContent = `MODE: ${vibeMode.toUpperCase()}`;
+    modeBtn.textContent = vibeMode.toUpperCase();
     toast(`Vibe mode → ${vibeMode.toUpperCase()}`);
   } catch (e) {
     toast("Mode error: " + e.message);
@@ -508,7 +608,11 @@ async function pollStatus() {
     if (st.remote_url) phoneUrlEl.textContent = st.remote_url;
     if (st.vibe_mode) {
       vibeMode = st.vibe_mode;
-      modeBtn.textContent = `MODE: ${vibeMode.toUpperCase()}`;
+      modeBtn.textContent = vibeMode.toUpperCase();
+    }
+    if (st.generator && typeof st.generator.radio_active === "boolean") {
+      aiRadioActive = st.generator.radio_active;
+      syncRiffButton();
     }
     if (st.hotkeys) renderHotkeys(st.hotkeys);
     if (st.wakeword) applyWakeState(st.wakeword);
@@ -742,18 +846,28 @@ function connectWs() {
           aiRadioActive = true;
           aiRadioEpoch = m.epoch || aiRadioEpoch;
           aiRadioTitle = m.title || "AI Radio";
-          sessionLabelEl.textContent = `⚡ AI RADIO: ${aiRadioTitle.toUpperCase()}`;
+          syncRiffButton();
+          sessionLabelEl.textContent = m.after_current ? `NEXT: ${aiRadioTitle.toUpperCase()}` : `AI: ${aiRadioTitle.toUpperCase()}`;
           toast(
             m.waiting_gpu
               ? `⚡ Switching AI Radio → ${aiRadioTitle} (finishing current GPU pass)...`
-              : `⚡ AI Radio ON: ${aiRadioTitle} — generating fast opener...`
+              : m.after_current
+                ? `⚡ Riffing up next: ${aiRadioTitle} (generating while this track plays)...`
+                : `⚡ AI Radio ON: ${aiRadioTitle} — generating fast opener...`
           );
         } else if (m.status === "generating") {
           if (m.epoch && aiRadioEpoch && m.epoch !== aiRadioEpoch) return;
           toast(`⚡ AI Radio: generating ${m.title || aiRadioTitle} #${m.track_num || 1} (${m.elapsed_sec || 0}s)...`);
         } else if (m.status === "ready" && m.track) {
           if (m.epoch && aiRadioEpoch && m.epoch !== aiRadioEpoch) return;
-          if (m.auto_play) {
+          if (m.after_current && currentTrack && !audio.paused) {
+            // Keep current song playing undisturbed; queue riff right after it!
+            const insertAt = currentIdx >= 0 ? currentIdx + 1 : queue.length;
+            queue = queue.slice(0, insertAt);
+            queue.push(m.track);
+            renderPlaylist();
+            toast(`⚡ Riff ready up next: ${m.track.title} (starts after this track — or hit ▶|)`);
+          } else if (m.auto_play) {
             queue = [m.track];
             currentIdx = -1;
             waitingForAiTrack = false;
@@ -772,9 +886,11 @@ function connectWs() {
         } else if (m.status === "stopped") {
           aiRadioActive = false;
           waitingForAiTrack = false;
+          syncRiffButton();
         } else if (m.status === "error") {
           aiRadioActive = false;
           waitingForAiTrack = false;
+          syncRiffButton();
           toast(`AI Gen error: ${m.error || "failed"}`);
         }
       } else if (m.type === "hotkey") {
@@ -805,14 +921,21 @@ function connectWs() {
         }
       } else if (m.type === "mode") {
         vibeMode = m.mode;
-        modeBtn.textContent = `MODE: ${vibeMode.toUpperCase()}`;
+        modeBtn.textContent = vibeMode.toUpperCase();
       } else if (m.type === "remote") {
         if (m.action === "play_pause") togglePlayPause();
         else if (m.action === "nope") handleNope(false);
         else if (m.action === "star") handleStar();
         else if (m.action === "toggle_duck") toggleDuck();
         else if (m.action === "cycle_mode") cycleMode();
-        else if (m.action === "command" && m.payload && m.payload.text) {
+        else if (m.action === "stop_ai") {
+          aiRadioActive = false;
+          waitingForAiTrack = false;
+          syncRiffButton();
+          await apiJson("/api/generate/stop", { method: "POST" }).catch(() => {});
+          sessionLabelEl.textContent = "";
+          toast("Stopped AI Radio (remote).");
+        } else if (m.action === "command" && m.payload && m.payload.text) {
           cmdInput.value = m.payload.text;
           runDjCommand(m.payload.text);
         }
@@ -878,10 +1001,31 @@ document.getElementById("nextBtn").onclick = () => playNext(false);
 document.getElementById("nopeBtn").onclick = () => handleNope(false);
 document.getElementById("banBtn").onclick = () => handleNope(true);
 document.getElementById("starBtn").onclick = handleStar;
+if (riffBtn) {
+  riffBtn.onclick = async () => {
+    if (aiRadioActive) {
+      aiRadioActive = false;
+      waitingForAiTrack = false;
+      syncRiffButton();
+      await apiJson("/api/generate/stop", { method: "POST" }).catch(() => {});
+      sessionLabelEl.textContent = "";
+      toast("Stopped AI Radio.");
+    } else if (currentTrack) {
+      runDjCommand("riff on this track");
+    } else {
+      toast("Play a track first to riff on it, or say a vibe!");
+    }
+  };
+}
+if (tabQueueBtn) tabQueueBtn.onclick = () => setDrawerTab("queue");
+if (tabFavsBtn) tabFavsBtn.onclick = () => setDrawerTab("favs");
 modeBtn.onclick = cycleMode;
 duckToggleBtn.onclick = toggleDuck;
 if (wakeToggleBtn) wakeToggleBtn.onclick = toggleWake;
-document.getElementById("refreshQueueBtn").onclick = refreshQueue;
+document.getElementById("refreshQueueBtn").onclick = () => {
+  if (drawerTab === "favs") loadFavorites();
+  else refreshQueue();
+};
 
 document.getElementById("shadePlayBtn").onclick = togglePlayPause;
 document.getElementById("shadeNextBtn").onclick = () => playNext(false);
@@ -1012,6 +1156,7 @@ window.ambiance.on("window:mode-changed", (mode) => {
   await pollStatus();
   await loadMicDevices();
   await refreshQueue();
+  await loadFavorites();
   connectWs();
   try {
     if (await window.ambiance.shouldOpenKeys()) openKeysOverlay();

@@ -315,20 +315,38 @@ body.mode-shade .deck-body { display: none; }
 .wbtn-play { color: var(--lcd-green); padding: 5px 11px; }
 
 .wbtn-nope {
-  flex: 1.25;
+  flex: 1.1;
+  font-size: 10px;
+  padding: 5px 5px;
   color: #ff99a4;
   background: linear-gradient(180deg, #4d2229 0%, #2b1317 100%);
   border-color: #7c3c46 #12080a #12080a #7c3c46;
 }
 .wbtn-star {
-  flex: 1.15;
+  flex: 1.05;
+  font-size: 10px;
+  padding: 5px 5px;
   color: var(--gold);
   background: linear-gradient(180deg, #493b18 0%, #29210c 100%);
   border-color: #7a642c #120e05 #120e05 #7a642c;
 }
-.wbtn-mode {
-  flex: 1.25;
+.wbtn-riff {
+  flex: 1.0;
   font-size: 10px;
+  padding: 5px 5px;
+  color: #7ef7e6;
+  background: linear-gradient(180deg, #163d3d 0%, #0d2424 100%);
+  border-color: #2f7a7a #071212 #071212 #2f7a7a;
+}
+.wbtn-riff.radio-on {
+  color: #ffd37a;
+  background: linear-gradient(180deg, #52330f 0%, #2e1b07 100%);
+  border-color: #9e651d #140c03 #140c03 #9e651d;
+}
+.wbtn-mode {
+  flex: 0.85;
+  font-size: 10px;
+  padding: 5px 4px;
   color: #8fd4ff;
 }
 .wbtn-go {
@@ -428,15 +446,15 @@ body.mode-shade .deck-body { display: none; }
 /* Press-Any-Key Configurator Overlay */
 .keys-overlay {
   position: absolute;
-  inset: 6px;
+  inset: 5px;
   background: #12161e;
   border: 2px solid;
   border-color: #6a7691 #07090c #07090c #6a7691;
-  padding: 10px;
+  padding: 7px 8px;
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.85);
 }
 .keys-overlay.hidden { display: none; }
@@ -449,26 +467,33 @@ body.mode-shade .deck-body { display: none; }
   letter-spacing: 0.1em;
   color: #b7d2ff;
   border-bottom: 1px solid #2b3549;
-  padding-bottom: 5px;
+  padding-bottom: 3px;
 }
 .keys-sub {
   font-size: 9px;
   color: #6de89c;
-  min-height: 14px;
+  min-height: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .keys-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   flex: 1;
 }
 .key-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: var(--lcd-bg);
   border: 1px solid #1b3626;
-  padding: 6px 7px;
+  padding: 3px 6px;
+}
+.key-row .wbtn-sm {
+  padding: 2px 6px;
+  font-size: 9px;
 }
 .key-row.capturing {
   border-color: var(--lcd-green);
@@ -476,7 +501,7 @@ body.mode-shade .deck-body { display: none; }
   background: #07190e;
 }
 .key-label {
-  width: 118px;
+  width: 104px;
   font-size: 10px;
   color: #d6e2f5;
   font-weight: 700;
@@ -499,7 +524,11 @@ body.mode-shade .deck-body { display: none; }
   justify-content: space-between;
   align-items: center;
   border-top: 1px solid #2b3549;
-  padding-top: 6px;
+  padding-top: 4px;
+}
+.keys-footer .wbtn-sm {
+  padding: 3px 8px;
+  font-size: 9px;
 }
 
 /* Playlist & Settings drawer */
@@ -517,9 +546,60 @@ body.mode-expanded .drawer { display: flex; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 4px;
   font-size: 10px;
   font-weight: 700;
   color: #9fb8e8;
+}
+.drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.tbtn-tab {
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  color: #8b9bb8;
+  background: #1a202c;
+  border: 1px solid;
+  border-color: #3f4a61 #0b0d12 #0b0d12 #3f4a61;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tbtn-tab.active {
+  color: var(--lcd-green);
+  background: #091d11;
+  border-color: #1f5c36 #061009 #061009 #1f5c36;
+}
+.session-label {
+  font-size: 9px;
+  color: #6b88bd;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  margin-left: 3px;
+}
+.pl-del {
+  background: transparent;
+  border: none;
+  color: #91525a;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.pl-del:hover { color: #ff6e7c; }
+.pl-empty {
+  padding: 18px 10px;
+  font-size: 10px;
+  color: #4f7d60;
+  text-align: center;
 }
 
 .playlist {

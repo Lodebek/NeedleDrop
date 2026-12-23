@@ -82,9 +82,10 @@
 
       <!-- Vibe Compass Row -->
       <div class="vibe-row">
-        <button class="wbtn wbtn-nope" id="nopeBtn" title="Nope — repel CLAP vibe & skip (Ctrl+Alt+N)">✕ NOPE</button>
-        <button class="wbtn wbtn-star" id="starBtn" title="Star — pull CLAP vibe closer">★ STAR</button>
-        <button class="wbtn wbtn-mode" id="modeBtn" title="Cycle vibe steering mode">MODE: DRIFT</button>
+        <button class="wbtn wbtn-nope" id="nopeBtn" title="Nope — repel CLAP vibe & skip">✕ NOPE</button>
+        <button class="wbtn wbtn-star" id="starBtn" title="Star — pull CLAP vibe closer / Keep AI track">★ STAR</button>
+        <button class="wbtn wbtn-riff" id="riffBtn" title="Riff on current track (queues AI radio up next) / Stop AI Radio">⚡ RIFF</button>
+        <button class="wbtn wbtn-mode" id="modeBtn" title="Cycle vibe mode (DRIFT / LOCK / EXPLORE)">DRIFT</button>
         <button class="wbtn wbtn-sm" id="banBtn" title="Ban track from future queues">BAN</button>
       </div>
 
@@ -121,8 +122,12 @@
       <!-- Expandable Playlist & Settings Drawer -->
       <div class="drawer">
         <div class="drawer-header">
-          <span id="sessionLabel">QUEUE</span>
-          <button class="tbtn" id="refreshQueueBtn" title="Fresh picks">↻</button>
+          <div class="drawer-tabs">
+            <button type="button" class="tbtn-tab active" id="tabQueueBtn">QUEUE</button>
+            <button type="button" class="tbtn-tab" id="tabFavsBtn">★ AI FAVS (0)</button>
+            <span class="session-label" id="sessionLabel"></span>
+          </div>
+          <button class="tbtn" id="refreshQueueBtn" title="Refresh list">↻</button>
         </div>
         <div class="playlist" id="playlist"></div>
         <div class="settings-box">

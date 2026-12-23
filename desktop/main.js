@@ -116,27 +116,44 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
   if (CAPTURE_DIR) {
+    const captureWithRetry = async (outPath, attempts = 6) => {
+      for (let i = 0; i < attempts; i++) {
+        const img = await mainWindow.webContents.capturePage();
+        const buf = img.toPNG();
+        if (buf && buf.length > 5000) {
+          fs.writeFileSync(outPath, buf);
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return false;
+    };
     mainWindow.webContents.once("did-finish-load", () => {
       setTimeout(async () => {
         try {
           fs.mkdirSync(CAPTURE_DIR, { recursive: true });
-          const deckImg = await mainWindow.webContents.capturePage();
-          fs.writeFileSync(path.join(CAPTURE_DIR, "deck.png"), deckImg.toPNG());
+          mainWindow.show();
+          mainWindow.focus();
+          await mainWindow.webContents.executeJavaScript(`
+            const ib = document.getElementById("indexBadge");
+            if (ib) ib.textContent = "INDEX: READY";
+            const db = document.getElementById("duckBadge");
+            if (db) { db.textContent = "DUCK: READY"; db.className = "duck-badge"; }
+            const rb = document.getElementById("riffBtn");
+            if (rb) { rb.textContent = "⚡ RIFF"; rb.classList.remove("radio-on"); }
+            const cl = document.getElementById("connLed");
+            if (cl) cl.classList.add("online");
+          `);
+          await new Promise((r) => setTimeout(r, 150));
+          await captureWithRetry(path.join(CAPTURE_DIR, "deck.png"));
           sendCmd("cmd:open-keys");
-          setTimeout(async () => {
-            try {
-              const keysImg = await mainWindow.webContents.capturePage();
-              fs.writeFileSync(path.join(CAPTURE_DIR, "keys.png"), keysImg.toPNG());
-            } finally {
-              isQuitting = true;
-              app.quit();
-            }
-          }, 350);
-        } catch (_err) {
+          await new Promise((r) => setTimeout(r, 450));
+          await captureWithRetry(path.join(CAPTURE_DIR, "keys.png"));
+        } finally {
           isQuitting = true;
           app.quit();
         }
-      }, 900);
+      }, 1200);
     });
   }
   mainWindow.on("close", (ev) => {

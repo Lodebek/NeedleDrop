@@ -31,6 +31,17 @@ GEN_RE = re.compile(
     r"build\s+me\s+(?:a|some)\s+(?:track|tracks|song|songs|music|beat|beats|ambient|jazz|rock)|riff\s+me)\b",
     re.IGNORECASE,
 )
+RIFF_RE = re.compile(
+    r"\b(?:riff\s+(?:on\s+)?(?:this|that|it|the\s+current)(?:\s+(?:track|song|tune|vibe))?|"
+    r"riff\s+this|"
+    r"(?:generate|make|create|build|compose|jam)\s+(?:me\s+)?(?:something|a\s+track|tracks|music|one)\s+"
+    r"(?:like\s+(?:this|what(?:'s|\s+is)\s+playing)|based\s+on\s+(?:this|what\s+we(?:'ve|\s+have)\s+been\s+listening\s+to)))\b",
+    re.IGNORECASE,
+)
+AFTER_CURRENT_RE = re.compile(
+    r"\b(?:after\s+(?:this|the\s+current)(?:\s+(?:track|song|one))?|up\s+next|next\s+track|queue\s+(?:it\s+)?up)\b",
+    re.IGNORECASE,
+)
 VOCALS_RE = re.compile(r"\b(?:vocals?|singing|lyrics?|sung|singer)\b", re.IGNORECASE)
 DURATION_SEC_RE = re.compile(r"\b(\d{2,3})\s*(?:sec|secs|second|seconds|s)\b", re.IGNORECASE)
 DURATION_MIN_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
@@ -52,6 +63,7 @@ Always return ONLY a single valid JSON object with these exact keys:
   "sonic_descriptor": "12-20 word pure acoustic description (instruments, era, groove, tempo, energy, vocal style) for audio retrieval",
   "gen_prompt": "20-35 word copyright-clean acoustic/instrumentation/BPM/mood caption for local AI music generation (null if intent is not generate)",
   "gen_title": "Short 2-5 word display title (e.g. 'Coffee House Jazz', null if intent is not generate)",
+  "after_current": false,
   "instrumental": true,
   "duration_sec": 90,
   "explanation": "One short, friendly sentence summarizing your pick"
@@ -59,6 +71,7 @@ Always return ONLY a single valid JSON object with these exact keys:
 
 Rules:
 - Default version_preference to "studio" unless the listener explicitly asks for "live" or "acoustic".
+- If the listener asks to "riff on this track" or "generate something like what's playing", return intent "generate", after_current: true, artists: [], related_artists: [], gen_title: "Riff: <short title>", and write a rich 25-40 word COPYRIGHT-CLEAN acoustic/instrumentation/BPM/era/groove gen_prompt capturing the sonic essence of the currently playing track (WITHOUT copying copyrighted artist or song names!).
 - If the listener asks to "generate", "create", "make me some", "build me tracks", "compose", or "riff" music, return intent "generate", set artists to [], set related_artists to [], set instrumental to true unless vocals/singing/lyrics are explicitly requested, set duration_sec (default 90, clamped 30..240), and write a rich 20-35 word copyright-clean gen_prompt describing instruments, groove, mood, production texture, and BPM (WITHOUT echoing "generate me some" or copyrighted artist/song names).
 - Example of generate: "Generate me some coffee house jazz" -> intent: "generate", artists: [], related_artists: [], gen_title: "Coffee House Jazz", gen_prompt: "warm intimate acoustic coffee house jazz trio, upright walking bass, brushed snare drums, mellow Fender Rhodes electric piano chords, relaxed 92 BPM swing, cozy late afternoon ambiance", instrumental: true, duration_sec: 90.
 - If the listener says "stop generating", "end the AI", "stop the AI", or "back to my library", return intent "stop_generate", artists: [], related_artists: [].
@@ -271,7 +284,8 @@ def interpret_request(
     alt = (alt_text or "").strip()
     combined = f"{raw} {alt}".strip()
     is_stop_gen = bool(STOP_GEN_RE.search(combined))
-    is_gen_req = (not is_stop_gen) and bool(GEN_RE.search(combined))
+    is_riff_req = (not is_stop_gen) and bool(RIFF_RE.search(combined))
+    is_gen_req = (not is_stop_gen) and (is_riff_req or bool(GEN_RE.search(combined)))
 
     if is_stop_gen or is_gen_req:
         det_artists: list[str] = []
@@ -287,7 +301,16 @@ def interpret_request(
 
     np_desc = ""
     if now_playing and now_playing.get("title"):
-        np_desc = f"\nCurrently playing: {now_playing.get('artist', '')} — {now_playing.get('title', '')} ({now_playing.get('year', '')})"
+        np_extra = ", ".join(
+            part for part in [
+                str(now_playing.get("year") or "").strip(),
+                str(now_playing.get("genre") or "").strip(),
+                f"album: {now_playing.get('album')}" if now_playing.get("album") else "",
+            ]
+            if part
+        )
+        suffix = f" ({np_extra})" if np_extra else ""
+        np_desc = f"\nCurrently playing: {now_playing.get('artist', '')} — {now_playing.get('title', '')}{suffix}"
 
     alt_desc = f"\nAlternate speech transcript (Vosk): \"{alt}\"" if alt else ""
     hint_desc = f"\nMatching artists found in user's local library: {', '.join(det_artists)}" if det_artists else ""
@@ -381,10 +404,12 @@ def interpret_request(
     instrumental = True
     duration_sec = 90
     explicit_duration = False
+    after_current = False
     if intent == "generate":
         artists = []
+        after_current = bool(is_riff_req or AFTER_CURRENT_RE.search(combined) or parsed.get("after_current") is True)
         raw_clean = re.sub(
-            r"^\s*(?:hey\s+(?:dj|ambiance|ambience)?[,\s]*|ok\s+dj[,\s]*|a\s+dj[,\s]*)?"
+            r"^\s*(?:hey\s+(?:dj|needledrop|ambiance|ambience)?[,\s]*|ok\s+dj[,\s]*|a\s+dj[,\s]*)?"
             r"(?:please\s+)?(?:generate|compose|synthesize|create|make|build|riff)\s+"
             r"(?:me\s+)?(?:a\s+|some\s+|tracks?\s+of\s+|music\s+of\s+)?",
             "",
@@ -394,17 +419,49 @@ def interpret_request(
         gen_prompt = str(parsed.get("gen_prompt") or "").strip()
         if gen_prompt:
             gen_prompt = re.sub(
-                r"^\s*(?:generate|create|make|compose|synthesize|build|riff)\s+(?:me\s+)?(?:a\s+|some\s+)?",
+                r"^\s*(?:generate|create|make|compose|synthesize|build|riff)\s+(?:me\s+)?(?:on\s+this(?:\s+track)?\s+|a\s+|some\s+)?",
                 "",
                 gen_prompt,
                 flags=re.IGNORECASE,
             ).strip(" .,!?\"'")
-        if not gen_prompt:
-            gen_prompt = sonic_desc if sonic_desc and sonic_desc != raw else (raw_clean or raw)
+            # Strip copyright-referencing clauses mentioning the currently playing artist/title
+            if is_riff_req and now_playing:
+                np_artist = str(now_playing.get("artist") or "").strip()
+                np_title = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", str(now_playing.get("title") or "")).strip()
+                if np_artist or np_title:
+                    gen_prompt = re.sub(
+                        r",?\s*(?:reminiscent\s+of|inspired\s+by|in\s+the\s+style\s+of|like|similar\s+to)\s+[^,.]+",
+                        "",
+                        gen_prompt,
+                        flags=re.IGNORECASE,
+                    ).strip(" ,.")
+                    for needle in (np_artist, np_title):
+                        if len(needle) >= 3:
+                            gen_prompt = re.sub(rf"\b{re.escape(needle)}(?:'s|’s)?\b", "", gen_prompt, flags=re.IGNORECASE)
+                    gen_prompt = re.sub(r"\s{2,}", " ", gen_prompt).replace(" ,", ",").strip(" ,.")
+        # Never pass literal "riff on this track" to ACE-Step if LLM fell back to heuristic
+        if not gen_prompt or (is_riff_req and gen_prompt.lower().strip(" .!") in {"riff on this track", "riff this", "on this track", "this track", raw.lower().strip(" .!")}):
+            if now_playing and now_playing.get("title"):
+                g_bits = [
+                    str(now_playing.get("genre") or "").strip(),
+                    f"{now_playing.get('year')}s" if str(now_playing.get("year") or "").isdigit() and len(str(now_playing.get("year"))) == 4 else str(now_playing.get("year") or "").strip(),
+                ]
+                g_hint = " ".join(b for b in g_bits if b).strip()
+                gen_prompt = (
+                    f"{g_hint + ' ' if g_hint else ''}instrumental groove with rich organic instrumentation, "
+                    "dynamic rhythm section, warm analog studio texture, evolving melodic lead, mid-tempo energy"
+                )
+            else:
+                gen_prompt = sonic_desc if sonic_desc and sonic_desc != raw else (raw_clean or raw)
         gen_title = str(parsed.get("gen_title") or "").strip()
         if not gen_title:
-            words = (raw_clean or "AI Track").split()[:5]
-            gen_title = " ".join(w.capitalize() for w in words) if words else "AI Track"
+            if is_riff_req and now_playing and now_playing.get("title"):
+                core_np = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", str(now_playing.get("title"))).strip()
+                short_np = " ".join(core_np.split()[:3]) or str(now_playing.get("artist") or "Track")
+                gen_title = f"Riff: {short_np}"
+            else:
+                words = (raw_clean or "AI Track").split()[:5]
+                gen_title = " ".join(w.capitalize() for w in words) if words else "AI Track"
         # Respect explicit vocal requests; default instrumental=True otherwise
         if VOCALS_RE.search(low):
             instrumental = False
@@ -435,7 +492,11 @@ def interpret_request(
                 dur_val = 90
         duration_sec = max(30, min(240, dur_val))
         if not explanation:
-            explanation = f"Starting AI Radio: {gen_title}..."
+            explanation = (
+                f"Riffing up next: {gen_title} (generating while this track plays)..."
+                if after_current
+                else f"Starting AI Radio: {gen_title}..."
+            )
     elif intent == "stop_generate":
         artists = []
         if not explanation:
@@ -459,6 +520,7 @@ def interpret_request(
         "instrumental": instrumental,
         "duration_sec": duration_sec,
         "explicit_duration": explicit_duration,
+        "after_current": after_current,
         "explanation": explanation,
         "raw": raw,
     }

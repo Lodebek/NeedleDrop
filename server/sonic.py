@@ -525,7 +525,10 @@ class SonicEngine:
 
         if intent in {"skip", "pause", "resume", "star", "ignore", "generate", "stop_generate"}:
             if intent == "generate":
-                default_summary = f"Starting AI Radio: {plan.get('gen_title') or 'AI Track'}..."
+                if plan.get("after_current"):
+                    default_summary = f"Riffing up next: {plan.get('gen_title') or 'AI Track'} (finishes while current track plays)..."
+                else:
+                    default_summary = f"Starting AI Radio: {plan.get('gen_title') or 'AI Track'}..."
             elif intent == "stop_generate":
                 default_summary = "Stopped AI radio — switching back to your local library."
             else:

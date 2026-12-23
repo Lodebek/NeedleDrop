@@ -43,9 +43,17 @@ def _slugify(text: str, max_len: int = 40) -> str:
     return (s or "ai_track")[:max_len]
 
 
-def _pick_duration(track_num: int, explicit_duration: bool, requested_duration: int) -> int:
+def _pick_duration(
+    track_num: int,
+    explicit_duration: bool,
+    requested_duration: int,
+    after_current: bool = False,
+) -> int:
     if explicit_duration:
         return max(30, min(240, int(requested_duration or 90)))
+    # When riffing behind a playing track, we have plenty of time — start right at 90s!
+    if after_current:
+        return 90 if track_num <= 1 else 120
     # Fast-Start opener ramp so Track #1 starts quickly, then Track #2+ finishes while prior plays
     if track_num <= 1:
         return 45
@@ -83,6 +91,7 @@ class AceStepGenerator:
         self._last_error: str | None = None
         self._tracks: dict[str, tuple[str, str, dict[str, Any]]] = {}  # gen_id -> (path, ext, meta)
         self._recent_staged: list[str] = []
+        self._health_cache: tuple[float, bool, str | None] = (0.0, False, None)
 
         self.staging_dir.mkdir(parents=True, exist_ok=True)
         self.favorites_dir.mkdir(parents=True, exist_ok=True)
@@ -109,7 +118,15 @@ class AceStepGenerator:
             return False, f"{type(exc).__name__}: {exc}"
 
     def check_health(self) -> dict[str, Any]:
-        ok, err = self._probe_health(timeout=1.5)
+        now = time.monotonic()
+        with self._lock:
+            c_ts, c_ok, c_err = self._health_cache
+        if (now - c_ts) >= 8.0:
+            ok, err = self._probe_health(timeout=1.5)
+            with self._lock:
+                self._health_cache = (now, ok, err)
+        else:
+            ok, err = c_ok, c_err
         with self._lock:
             return {
                 "available": ok,
@@ -143,6 +160,7 @@ class AceStepGenerator:
         duration_sec: int = 90,
         explicit_duration: bool = False,
         continuous: bool = True,
+        after_current: bool = False,
     ) -> dict[str, Any]:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
@@ -151,6 +169,8 @@ class AceStepGenerator:
         dur = max(30, min(240, int(duration_sec or 90)))
 
         ok, err = self._probe_health(timeout=2.0)
+        with self._lock:
+            self._health_cache = (time.monotonic(), ok, err)
         if not ok:
             msg = "ACE-Step 1.5 server on :8001 is not running"
             with self._lock:
@@ -171,6 +191,7 @@ class AceStepGenerator:
                 "explicit_duration": bool(explicit_duration),
                 "requested_duration": dur,
                 "continuous": bool(continuous),
+                "after_current": bool(after_current),
                 "generated_count": 0,
                 "unplayed_ids": [],
             }
@@ -178,7 +199,7 @@ class AceStepGenerator:
 
         print(
             f"[gen] Station started epoch={epoch} title={clean_title!r} continuous={continuous} "
-            f"explicit_dur={explicit_duration} waiting_gpu={waiting_gpu}",
+            f"after_current={after_current} explicit_dur={explicit_duration} waiting_gpu={waiting_gpu}",
             flush=True,
         )
         self._emit(
@@ -189,6 +210,7 @@ class AceStepGenerator:
                 "title": clean_title,
                 "waiting_gpu": waiting_gpu,
                 "continuous": bool(continuous),
+                "after_current": bool(after_current),
             }
         )
         return {
@@ -197,6 +219,7 @@ class AceStepGenerator:
             "title": clean_title,
             "status": "generating",
             "continuous": bool(continuous),
+            "after_current": bool(after_current),
             "waiting_gpu": waiting_gpu,
         }
 
@@ -256,7 +279,12 @@ class AceStepGenerator:
                         self._radio = None
                     else:
                         track_num = radio["generated_count"] + 1
-                        dur = _pick_duration(track_num, radio["explicit_duration"], radio["requested_duration"])
+                        dur = _pick_duration(
+                            track_num,
+                            radio["explicit_duration"],
+                            radio["requested_duration"],
+                            after_current=bool(radio.get("after_current")),
+                        )
                         cue = VARIATION_CUES[(track_num - 1) % len(VARIATION_CUES)]
                         gen_prompt = f"{radio['base_prompt']}{cue}".strip()
                         display_title = f"{radio['title']} #{track_num}"
@@ -450,10 +478,12 @@ class AceStepGenerator:
             meta_path = self.staging_dir / f"{gen_id}.json"
             meta_path.write_text(json.dumps(track, indent=2), encoding="utf-8")
 
-            auto_play = track_num == 1
+            after_cur_flag = False
             with self._lock:
                 if self._epoch != job_epoch or self._radio is None:
                     return
+                after_cur_flag = bool(track_num == 1 and self._radio.get("after_current"))
+                auto_play = bool(track_num == 1 and not after_cur_flag)
                 self._tracks[gen_id] = (str(out_path.resolve()), ext, track)
                 self._recent_staged.append(gen_id)
                 self._radio["generated_count"] = track_num
@@ -462,7 +492,7 @@ class AceStepGenerator:
 
             print(
                 f"[gen] Ready epoch={job_epoch} #{track_num} ({duration_sec}s) in {elapsed:.1f}s "
-                f"-> {out_path} ({len(audio_bytes)} bytes, auto_play={auto_play})",
+                f"-> {out_path} ({len(audio_bytes)} bytes, auto_play={auto_play}, after_current={after_cur_flag})",
                 flush=True,
             )
             self._emit(
@@ -473,6 +503,7 @@ class AceStepGenerator:
                     "epoch": job_epoch,
                     "track_num": track_num,
                     "auto_play": auto_play,
+                    "after_current": after_cur_flag,
                     "title": title,
                     "elapsed_sec": round(elapsed, 1),
                     "track": track,
@@ -559,3 +590,69 @@ class AceStepGenerator:
             if self._radio is not None:
                 self._wake_event.set()
         return {"ok": True, "gen_id": gen_id, "removed": removed}
+
+    def list_favorites(self) -> list[dict[str, Any]]:
+        """List saved AI favorite tracks from data/favorites/ (newest first)."""
+        if not self.favorites_dir.is_dir():
+            return []
+        audio_exts = {".flac", ".mp3", ".wav", ".ogg", ".opus", ".m4a"}
+        items: list[tuple[float, dict[str, Any]]] = []
+        for entry in self.favorites_dir.iterdir():
+            if not entry.is_file() or entry.suffix.lower() not in audio_exts:
+                continue
+            stem = entry.stem
+            if not SAFE_ID_RE.match(stem):
+                continue
+            meta: dict[str, Any] = {}
+            meta_file = entry.with_suffix(".json")
+            if meta_file.is_file():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    meta = {}
+            st = entry.stat()
+            track = {
+                "id": f"fav_{stem}",
+                "fav_id": stem,
+                "is_generated": True,
+                "is_favorite": True,
+                "stream_url": f"/api/favorites/{stem}/audio",
+                "artist": meta.get("artist") or "NeedleDrop AI (ACE-Step 1.5)",
+                "title": meta.get("title") or stem,
+                "album": meta.get("album") or "AI Favorites",
+                "year": meta.get("year") or datetime.fromtimestamp(st.st_mtime).year,
+                "ext": entry.suffix.lower(),
+                "bitrate": int(meta.get("bitrate") or 0),
+                "duration_sec": float(meta.get("duration_sec") or 0.0),
+                "bpm": meta.get("bpm"),
+                "keyscale": meta.get("keyscale"),
+                "prompt": meta.get("prompt") or "",
+                "reason": "★ Saved AI",
+                "score": None,
+            }
+            items.append((st.st_mtime, track))
+        items.sort(key=lambda pair: -pair[0])
+        return [track for _, track in items]
+
+    def get_favorite_audio_path(self, fav_id: str) -> tuple[str, str] | None:
+        if not SAFE_ID_RE.match(fav_id or ""):
+            return None
+        audio_exts = {".flac", ".mp3", ".wav", ".ogg", ".opus", ".m4a"}
+        for candidate in self.favorites_dir.glob(f"{fav_id}.*"):
+            suf = candidate.suffix.lower()
+            if suf in audio_exts and candidate.is_file():
+                return str(candidate.resolve()), suf
+        return None
+
+    def delete_favorite(self, fav_id: str) -> dict[str, Any]:
+        if not SAFE_ID_RE.match(fav_id or ""):
+            return {"ok": False, "error": "Invalid fav_id"}
+        removed: list[str] = []
+        for candidate in list(self.favorites_dir.glob(f"{fav_id}.*")):
+            try:
+                if candidate.is_file():
+                    candidate.unlink()
+                    removed.append(candidate.name)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "fav_id": fav_id, "removed": removed}
