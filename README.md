@@ -39,7 +39,7 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 
 | Workload | Configuration | Measured Speed |
 | :--- | :--- | :--- |
-| **Library Indexing (Pass 2)** | `laion/larger_clap_music`, fp16 CUDA | **17,639 tracks in 26m 31s** (`11.1 tracks/s`, 0 errors) |
+| **Library Indexing (Pass 2)** | `laion/larger_clap_music`, fp16 CUDA | **~11 tracks/s** (~1,000 tracks in ~90s) |
 | **AI Radio — Warm 45s Opener** | ACE-Step 1.5 turbo + `0.6B` LM (`pt` backend) | `34.1s` |
 | **AI Radio — Warm 45s Opener** | ACE-Step 1.5 turbo + `0.6B` LM (`nano-vllm`) | **`12.6s`** (**2.7× faster**) |
 | **AI Radio — Warm 90s Track** | ACE-Step 1.5 turbo + `0.6B` LM (`nano-vllm`) | **`19.4s`** (**4.6× faster than real time**) |
