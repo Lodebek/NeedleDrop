@@ -164,6 +164,6 @@ Click **`KEYS`** on the deck to bind any keyboard or media key.
 ## License & Attribution
 
 NeedleDrop is licensed under the **MIT License** — see [LICENSE](LICENSE).
-See [ATTRIBUTION.md](ATTRIBUTION.md) for full dependency and model licensing (including `mutagen` GPL-2.0-or-later for read-only metadata scanning, `laion/larger_clap_music` Apache-2.0, `Vosk` Apache-2.0, and `ACE-Step 1.5` MIT).
+See [ATTRIBUTION.md](ATTRIBUTION.md) for full dependency and model licensing (including `tinytag` MIT for read-only metadata scanning, `laion/larger_clap_music` Apache-2.0, `Vosk` Apache-2.0, and `ACE-Step 1.5` MIT).
 
 *Winamp is a trademark of Nullsoft; NeedleDrop is an original clean-room interface homage and contains no Winamp assets or code.*

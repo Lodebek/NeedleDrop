@@ -16,7 +16,7 @@ NeedleDrop itself is released under the **MIT License** (see [LICENSE](LICENSE))
 | **pycaw** | https://github.com/AndreMiras/pycaw | **MIT** | Windows WASAPI audio-session monitoring for auto-ducking (`server/ducking.py`). |
 | **sounddevice** | https://github.com/spatialaudio/python-sounddevice | **MIT** | On-demand Windows microphone capture (`server/voice.py`, `server/wakeword.py`). |
 | **PyAV (`av`)** | https://github.com/PyAV-Org/PyAV | **BSD-3-Clause** | Audio decoding/resampling in `indexer/embed_clap.py` without system `ffmpeg` (bundles FFmpeg libs). |
-| **mutagen** | https://github.com/quodlibet/mutagen | **GPL-2.0-or-later** | Read-only audio tag and stream property extraction in `indexer/scan_metadata.py`. |
+| **tinytag** | https://github.com/tinytag/tinytag | **MIT** | Read-only audio tag and stream property extraction in `indexer/scan_metadata.py`. |
 | **Ollama** | https://ollama.com | **MIT** | Local LLM runtime powering `server/dj_brain.py` (default: `qwen2.5:3b`). |
 
 ## Inspiration & Design References

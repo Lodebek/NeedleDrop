@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import mutagen
+from tinytag import TinyTag, UnsupportedFormatError
 
 from indexer import AUDIO_EXTENSIONS
 from indexer.db import connect_db
@@ -44,35 +44,61 @@ def _parse_year(raw: str | None) -> int | None:
     return int(m.group(1))
 
 
-def _first_raw_tag(tags: Any, keys: tuple[str, ...]) -> str | None:
-    if not tags:
+def _format_part_number(num: Any, total: Any = None) -> str | None:
+    if num is None and total is None:
         return None
+    n = _clean_str(num)
+    if n is None:
+        return None
+    t = _clean_str(total)
+    if t and t != "0":
+        return f"{n}/{t}"
+    return n
+
+
+def _first_meta(meta: dict[str, str], keys: tuple[str, ...]) -> str | None:
     for key in keys:
-        try:
-            present = key in tags
-        except (KeyError, ValueError, TypeError):
-            continue
-        if not present:
-            continue
-        try:
-            val = tags[key]
-        except (KeyError, ValueError, TypeError):
-            continue
-        # mutagen ASF/MP4/ID3 wrappers sometimes expose .text or .value
-        if hasattr(val, "text"):
-            val = val.text
-        elif hasattr(val, "value"):
-            val = val.value
-        if isinstance(val, (list, tuple)) and val:
-            item = val[0]
-            if hasattr(item, "value"):
-                item = item.value
-            s = _clean_str(item)
-        else:
-            s = _clean_str(val)
-        if s:
-            return s
+        val = _clean_str(meta.get(key))
+        if val is not None:
+            return val
     return None
+
+
+def _extract_with_pyav(path: str, rec: dict[str, Any]) -> None:
+    """Strictly read-only fallback via PyAV for formats outside tinytag."""
+    import av
+
+    with av.open(path, mode="r") as container:
+        if container.duration is not None and container.duration > 0:
+            rec["duration_sec"] = float(container.duration) / 1_000_000.0
+        bit_rate = container.bit_rate
+        if isinstance(bit_rate, (int, float)) and bit_rate > 0:
+            rec["bitrate"] = int(bit_rate)
+
+        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+        meta: dict[str, str] = {}
+        if container.metadata:
+            for k, v in container.metadata.items():
+                meta[k.lower()] = v
+        if audio_stream is not None:
+            rate = getattr(audio_stream, "rate", None)
+            if isinstance(rate, (int, float)) and rate > 0:
+                rec["sample_rate"] = int(rate)
+            channels = getattr(audio_stream, "channels", None)
+            if isinstance(channels, (int, float)) and channels > 0:
+                rec["channels"] = int(channels)
+            if getattr(audio_stream, "metadata", None):
+                for k, v in audio_stream.metadata.items():
+                    meta.setdefault(k.lower(), v)
+
+        rec["artist"] = _first_meta(meta, ("artist",))
+        rec["album_artist"] = _first_meta(meta, ("album_artist", "albumartist"))
+        rec["album"] = _first_meta(meta, ("album",))
+        rec["title"] = _first_meta(meta, ("title",))
+        rec["track_number"] = _first_meta(meta, ("track", "tracknumber"))
+        rec["disc_number"] = _first_meta(meta, ("disc", "discnumber"))
+        rec["year"] = _parse_year(_first_meta(meta, ("date", "originaldate", "year")))
+        rec["genre"] = _first_meta(meta, ("genre",))
 
 
 def extract_metadata(path: str, root: str) -> dict[str, Any]:
@@ -105,48 +131,41 @@ def extract_metadata(path: str, root: str) -> dict[str, Any]:
     }
 
     try:
-        audio = mutagen.File(path, easy=True)
-        if audio is None:
-            audio = mutagen.File(path)
-        if audio is None:
-            rec["tag_status"] = "error"
-            rec["error_msg"] = "mutagen returned None (unsupported or corrupt header)"
-            return rec
-
-        info = getattr(audio, "info", None)
-        if info is not None:
-            length = getattr(info, "length", None)
-            if isinstance(length, (int, float)) and length > 0:
-                rec["duration_sec"] = float(length)
-            bitrate = getattr(info, "bitrate", None)
+        try:
+            tag = TinyTag.get(path, image=False)
+        except UnsupportedFormatError:
+            _extract_with_pyav(path, rec)
+        else:
+            duration = getattr(tag, "duration", None)
+            if isinstance(duration, (int, float)) and duration > 0:
+                rec["duration_sec"] = float(duration)
+            # tinytag reports bitrate in kbps; DB stores bps.
+            bitrate = getattr(tag, "bitrate", None)
             if isinstance(bitrate, (int, float)) and bitrate > 0:
-                rec["bitrate"] = int(bitrate)
-            sample_rate = getattr(info, "sample_rate", None)
+                rec["bitrate"] = int(round(bitrate * 1000))
+            sample_rate = getattr(tag, "samplerate", None)
             if isinstance(sample_rate, (int, float)) and sample_rate > 0:
                 rec["sample_rate"] = int(sample_rate)
-            channels = getattr(info, "channels", None)
+            channels = getattr(tag, "channels", None)
             if isinstance(channels, (int, float)) and channels > 0:
                 rec["channels"] = int(channels)
 
-        tags = getattr(audio, "tags", None)
-        if tags:
-            rec["artist"] = _first_raw_tag(tags, ("artist", "Author", "TPE1", "\xa9ART"))
-            rec["album_artist"] = _first_raw_tag(
-                tags, ("albumartist", "WM/AlbumArtist", "TPE2", "aART")
-            )
-            rec["album"] = _first_raw_tag(tags, ("album", "WM/AlbumTitle", "TALB", "\xa9alb"))
-            rec["title"] = _first_raw_tag(tags, ("title", "Title", "TIT2", "\xa9nam"))
-            rec["track_number"] = _first_raw_tag(
-                tags, ("tracknumber", "WM/TrackNumber", "TRCK", "trkn")
-            )
-            rec["disc_number"] = _first_raw_tag(
-                tags, ("discnumber", "WM/PartOfSet", "TPOS", "disk")
-            )
-            date_raw = _first_raw_tag(
-                tags, ("date", "originaldate", "year", "WM/Year", "TDRC", "TYER", "\xa9day")
-            )
+            rec["artist"] = _clean_str(tag.artist)
+            rec["album_artist"] = _clean_str(tag.albumartist)
+            rec["album"] = _clean_str(tag.album)
+            rec["title"] = _clean_str(tag.title)
+            rec["track_number"] = _format_part_number(tag.track, tag.track_total)
+            rec["disc_number"] = _format_part_number(tag.disc, tag.disc_total)
+            date_raw = _clean_str(tag.year)
+            if date_raw is None:
+                other = getattr(tag, "other", None)
+                if other:
+                    for key in ("originaldate", "date", "year"):
+                        date_raw = _clean_str(other.get(key))
+                        if date_raw is not None:
+                            break
             rec["year"] = _parse_year(date_raw)
-            rec["genre"] = _first_raw_tag(tags, ("genre", "WM/Genre", "TCON", "\xa9gen"))
+            rec["genre"] = _clean_str(tag.genre)
 
         if rec["artist"] and rec["title"]:
             rec["tag_status"] = "ok"

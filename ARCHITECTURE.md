@@ -64,7 +64,7 @@ flowchart LR
 ## Components
 
 ### 1. Read-Only Library Indexer (`indexer/`)
-- **Pass 1 (`scan_metadata.py`):** Recursive, incremental scan extracting audio tags and stream properties (FLAC, MP3, WAV, M4A, OGG, Opus, etc.) via `mutagen` into SQLite (`data/library.db`, WAL mode). Non-audio files are counted without crashing.
+- **Pass 1 (`scan_metadata.py`):** Recursive, incremental scan extracting audio tags and stream properties (FLAC, MP3, WAV, M4A, OGG, Opus, etc.) via `tinytag` (MIT, with read-only `PyAV` fallback) into SQLite (`data/library.db`, WAL mode). Non-audio files are counted without crashing.
 - **Pass 2 (`embed_clap.py`):** Resumable GPU indexer computing normalized 512-dim fp16 embeddings using `laion/larger_clap_music` (`Apache-2.0`). Audio decoding uses `PyAV` (no system `ffmpeg` required) with `soundfile` fallback.
 - **Report (`report.py`):** Summarizes library size, format breakdown, tag health, duplicate candidates, and embedding coverage in Markdown.
 
