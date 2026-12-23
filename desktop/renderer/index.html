@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NeedleDrop</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="mode-normal">
+  <div class="chassis">
+    <!-- Classic Winamp Title Bar -->
+    <div class="titlebar">
+      <div class="titlebar-brand">
+        <span class="led-dot" id="connLed" title="Backend connection"></span>
+        <span class="titlebar-text">NEEDLEDROP // DECK</span>
+      </div>
+      <!-- Windowshade inline controls (visible only in shade mode) -->
+      <div class="shade-controls">
+        <span class="shade-marquee" id="shadeTitle">Idle — Say "Hey DJ" or hit Music key</span>
+        <span class="shade-duck" id="shadeDuck">DUCK</span>
+        <button class="tbtn" id="shadePlayBtn" title="Play / Pause">▶</button>
+        <button class="tbtn" id="shadeNextBtn" title="Next">⏭</button>
+        <button class="tbtn tbtn-nope" id="shadeNopeBtn" title="Nope (Skip & Steer)">✕</button>
+      </div>
+      <div class="titlebar-buttons">
+        <button class="tbtn active" id="pinBtn" title="Always on top">^</button>
+        <button class="tbtn" id="shadeBtn" title="Windowshade mode">_</button>
+        <button class="tbtn" id="minBtn" title="Minimize">-</button>
+        <button class="tbtn" id="closeBtn" title="Hide to tray">×</button>
+      </div>
+    </div>
+
+    <!-- Main Deck Body -->
+    <div class="deck-body">
+      <!-- Recessed LCD -->
+      <div class="lcd-wrap">
+        <div class="lcd-left">
+          <div class="lcd-clock" id="clock">00:00</div>
+          <canvas id="spec" width="118" height="32"></canvas>
+        </div>
+        <div class="lcd-right">
+          <div class="marquee-box">
+            <div class="marquee-text" id="marquee">NEEDLEDROP READY — SAY 'HEY DJ' OR HIT MUSIC KEY</div>
+          </div>
+          <div class="lcd-meta-row">
+            <span class="chip" id="fmtChip">—</span>
+            <span class="chip" id="kbpsChip">--- kbps</span>
+            <span class="chip" id="yearChip">----</span>
+          </div>
+          <div class="lcd-status-row">
+            <span class="index-badge" id="indexBadge">INDEX: --/--</span>
+            <span class="duck-badge" id="duckBadge">DUCK: WAIT</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Seek + Volume row -->
+      <div class="sliders-row">
+        <input type="range" id="seekBar" class="win-slider seek-slider" min="0" max="100" step="0.1" value="0" />
+        <div class="vol-wrap">
+          <span class="vol-label">VOL</span>
+          <input type="range" id="volBar" class="win-slider vol-slider" min="0" max="1" step="0.01" value="0.82" />
+        </div>
+      </div>
+
+      <!-- Transport + Utility row -->
+      <div class="transport-row">
+        <div class="transport-group">
+          <button class="wbtn" id="prevBtn" title="Previous track">|◀</button>
+          <button class="wbtn wbtn-play" id="playBtn" title="Play">▶</button>
+          <button class="wbtn" id="pauseBtn" title="Pause">❚❚</button>
+          <button class="wbtn" id="stopBtn" title="Stop">■</button>
+          <button class="wbtn" id="nextBtn" title="Next track">▶|</button>
+        </div>
+        <div class="transport-right">
+          <button class="wbtn wbtn-sm active" id="wakeToggleBtn" title="Offline 'Hey DJ' wake-word listener (Vosk)">WAKE</button>
+          <button class="wbtn wbtn-sm active" id="duckToggleBtn" title="Auto-duck on YouTube/calls/games">DUCK</button>
+          <button class="wbtn wbtn-sm" id="keysBtn" title="Press-Any-Key Hotkey Configurator">KEYS</button>
+          <button class="wbtn wbtn-sm" id="phoneBtn" title="Wi-Fi Phone Remote URL">PHONE</button>
+          <button class="wbtn wbtn-sm" id="plBtn" title="Toggle Playlist & Settings drawer">PL</button>
+        </div>
+      </div>
+
+      <!-- Vibe Compass Row -->
+      <div class="vibe-row">
+        <button class="wbtn wbtn-nope" id="nopeBtn" title="Nope — repel CLAP vibe & skip (Ctrl+Alt+N)">✕ NOPE</button>
+        <button class="wbtn wbtn-star" id="starBtn" title="Star — pull CLAP vibe closer">★ STAR</button>
+        <button class="wbtn wbtn-mode" id="modeBtn" title="Cycle vibe steering mode">MODE: DRIFT</button>
+        <button class="wbtn wbtn-sm" id="banBtn" title="Ban track from future queues">BAN</button>
+      </div>
+
+      <!-- Inline DJ Command Bar -->
+      <form class="cmd-row" id="cmdForm">
+        <button type="button" class="wbtn wbtn-mic" id="micBtn" title="Listen once (local Whisper)">MIC</button>
+        <input id="cmdInput" type="text" placeholder="Music key = speak | or type: play me Miles Davis" autocomplete="off" />
+        <button type="submit" class="wbtn wbtn-go" id="cmdGoBtn">GO</button>
+      </form>
+      <div class="voice-meter hidden" id="voiceMeter"><div class="voice-meter-fill" id="voiceMeterFill"></div></div>
+      <div class="dj-toast" id="djToast"></div>
+
+      <!-- Phone Popover -->
+      <div class="phone-popover hidden" id="phonePopover">
+        <div class="pop-title">WIFI PHONE REMOTE</div>
+        <div class="pop-url" id="phoneUrl">http://127.0.0.1:8787/remote</div>
+        <div class="pop-hint">Open on your phone (same Wi-Fi) for giant Skip / Star / Voice DJ buttons.</div>
+      </div>
+
+      <!-- Press-Any-Key Configurator Overlay -->
+      <div class="keys-overlay hidden" id="keysOverlay">
+        <div class="keys-header">
+          <span>KEY CONFIGURATOR (LOW-LEVEL HOOK)</span>
+          <button class="tbtn" id="keysCloseBtn" title="Close">×</button>
+        </div>
+        <div class="keys-sub" id="keysHookStatus">Click SET, then press ANY key (Logitech Music, Media Stop, F12, etc.)</div>
+        <div class="keys-list" id="keysList"></div>
+        <div class="keys-footer">
+          <button class="wbtn wbtn-sm" id="keysCancelBtn">CANCEL CAPTURE</button>
+          <button class="wbtn wbtn-sm wbtn-go" id="keysDoneBtn">DONE</button>
+        </div>
+      </div>
+
+      <!-- Expandable Playlist & Settings Drawer -->
+      <div class="drawer">
+        <div class="drawer-header">
+          <span id="sessionLabel">QUEUE</span>
+          <button class="tbtn" id="refreshQueueBtn" title="Fresh picks">↻</button>
+        </div>
+        <div class="playlist" id="playlist"></div>
+        <div class="settings-box">
+          <div class="settings-title">AUTO-DUCK & HOTKEYS</div>
+          <div class="settings-grid">
+            <label>Resume Delay (s) <input id="duckDelay" type="number" step="0.5" min="0.5" max="15" value="2.5" /></label>
+            <button class="wbtn wbtn-sm" id="saveSettingsBtn">APPLY DELAY</button>
+            <label style="grid-column:span 2;">Microphone <select id="micSelect"></select></label>
+            <button class="wbtn wbtn-sm" id="openKeysFromSettings" style="grid-column:span 2;color:#00ff66;">OPEN PRESS-ANY-KEY CONFIGURATOR</button>
+          </div>
+          <div class="settings-title" id="hkStatus" style="margin-top:4px;margin-bottom:0;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <audio id="audio" crossorigin="anonymous" preload="auto"></audio>
+  <script src="app.js"></script>
+</body>
+</html>

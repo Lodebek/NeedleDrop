@@ -1,0 +1,40 @@
+# Cloned upstream reference repositories (tracked via ATTRIBUTION.md)
+upstream/
+
+# Node / JS build outputs
+node_modules/
+dist/
+dist-electron/
+build/
+out/
+
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local secrets & environment files
+.env
+.env.local
+*.key
+
+# Local databases, caches & inventory outputs
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated or cached audio files
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.m4a
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db

@@ -1,0 +1,19 @@
+# Install CUDA PyTorch first for GPU CLAP indexing (optional for CPU-only use):
+#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+numpy>=1.26.0
+scipy>=1.12.0
+transformers>=4.48.0
+av>=12.0.0
+soundfile>=0.12.1
+mutagen>=1.47.0
+sounddevice>=0.4.6
+faster-whisper>=1.1.0
+vosk>=0.3.45
+pycaw>=20240210; sys_platform == "win32"
+comtypes>=1.4.0; sys_platform == "win32"
+psutil>=5.9.0
+uv>=0.5.0

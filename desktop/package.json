@@ -1,0 +1,12 @@
+{
+  "name": "needledrop-desktop",
+  "version": "0.1.0",
+  "description": "NeedleDrop — Winamp-inspired, hands-free local desktop DJ deck.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

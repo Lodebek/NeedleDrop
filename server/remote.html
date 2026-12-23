@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>NeedleDrop Remote</title>
+<style>
+  :root {
+    --bg: #12141a;
+    --panel: #1f232c;
+    --bevel-hi: #3a404f;
+    --bevel-lo: #0b0c10;
+    --lcd: #050a07;
+    --green: #00ff66;
+    --amber: #ffb020;
+    --red: #ff4f5e;
+    --gold: #ffd24c;
+    --text: #e2e6ef;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 2px solid;
+    border-color: var(--bevel-hi) var(--bevel-lo) var(--bevel-lo) var(--bevel-hi);
+    padding: 12px;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    color: #9ba5ba;
+    margin-bottom: 8px;
+  }
+  .badge {
+    padding: 2px 6px;
+    font-size: 10px;
+    background: #101319;
+    border: 1px solid #303746;
+    color: var(--green);
+  }
+  .badge.ducked { color: var(--amber); border-color: var(--amber); }
+  .lcd {
+    background: var(--lcd);
+    border: 2px solid;
+    border-color: var(--bevel-lo) var(--bevel-hi) var(--bevel-hi) var(--bevel-lo);
+    padding: 14px;
+    color: var(--green);
+  }
+  .title { font-size: 18px; font-weight: 700; margin-bottom: 4px; word-break: break-word; }
+  .artist { font-size: 14px; color: #7dffb0; margin-bottom: 8px; }
+  .meta { font-size: 11px; color: #4aa36c; }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  button {
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 20px 12px;
+    color: var(--text);
+    background: #2b313e;
+    border: 2px solid;
+    border-color: #4a5266 #111319 #111319 #4a5266;
+    cursor: pointer;
+  }
+  button:active {
+    border-color: #111319 #4a5266 #4a5266 #111319;
+    transform: translateY(1px);
+  }
+  .btn-play { grid-column: span 2; color: var(--green); padding: 22px; font-size: 18px; }
+  .btn-nope { color: #ff8c96; background: #341d22; border-color: #6a323b #14090c #14090c #6a323b; }
+  .btn-star { color: var(--gold); background: #312a16; border-color: #6e5b27 #120f07 #120f07 #6e5b27; }
+  .btn-small { padding: 12px; font-size: 12px; }
+  .prompt-row { display: flex; gap: 8px; }
+  input {
+    flex: 1;
+    min-width: 0;
+    font-family: inherit;
+    font-size: 15px;
+    padding: 12px;
+    background: var(--lcd);
+    color: var(--green);
+    border: 2px solid;
+    border-color: var(--bevel-lo) var(--bevel-hi) var(--bevel-hi) var(--bevel-lo);
+  }
+  .prompt-row button { padding: 12px 16px; font-size: 13px; color: var(--green); }
+  .status-line { font-size: 11px; color: #7e8aa3; min-height: 16px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <span>NEEDLEDROP // REMOTE</span>
+      <span id="duckBadge" class="badge">DUCK READY</span>
+    </div>
+    <div class="lcd">
+      <div id="trackTitle" class="title">Waiting for deck...</div>
+      <div id="trackArtist" class="artist">Open NeedleDrop on your PC</div>
+      <div id="trackMeta" class="meta">—</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <button class="btn-play" onclick="send('play_pause')">▶ / ❚❚ PLAY / PAUSE</button>
+    <button class="btn-nope" onclick="send('nope')">✕ NOPE (SKIP)</button>
+    <button class="btn-star" onclick="send('star')">★ STAR (MORE)</button>
+    <button class="btn-small" id="duckBtn" onclick="send('toggle_duck')">AUTO-DUCK</button>
+    <button class="btn-small" id="modeBtn" onclick="send('cycle_mode')">MODE: DRIFT</button>
+  </div>
+
+  <div class="card">
+    <div class="header"><span>DJ COMMAND (TIP: USE KEYBOARD MIC)</span></div>
+    <form class="prompt-row" onsubmit="submitCmd(event)">
+      <input id="cmdInput" placeholder="play me Tomita / 90s like Cake" autocomplete="off" />
+      <button type="submit">GO</button>
+    </form>
+  </div>
+
+  <div id="msg" class="status-line"></div>
+
+<script>
+const msgEl = document.getElementById('msg');
+function flash(text) {
+  msgEl.textContent = text;
+  setTimeout(() => { if (msgEl.textContent === text) msgEl.textContent = ''; }, 3000);
+}
+function renderNowPlaying(np) {
+  if (!np || !np.title) return;
+  document.getElementById('trackTitle').textContent = np.title;
+  document.getElementById('trackArtist').textContent = np.artist || '';
+  const br = np.bitrate ? Math.round(np.bitrate / 1000) + 'k' : '';
+  document.getElementById('trackMeta').textContent = `${(np.ext || '').replace('.', '').toUpperCase()} ${br} ${np.year || ''}`.trim();
+}
+function renderDuck(d) {
+  if (!d) return;
+  const b = document.getElementById('duckBadge');
+  if (!d.enabled) { b.textContent = 'DUCK OFF'; b.className = 'badge'; }
+  else if (d.ducked) { b.textContent = `DUCKED (${d.source || 'APP'})`; b.className = 'badge ducked'; }
+  else { b.textContent = 'DUCK ON'; b.className = 'badge'; }
+  document.getElementById('duckBtn').textContent = d.enabled ? 'DUCK: ON' : 'DUCK: OFF';
+}
+async function send(action, payload) {
+  try {
+    const r = await fetch('/api/remote/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, payload: payload || {} }),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    flash('Sent: ' + action);
+  } catch (e) { flash('Error: ' + e.message); }
+}
+async function submitCmd(ev) {
+  ev.preventDefault();
+  const input = document.getElementById('cmdInput');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  await send('command', { text });
+}
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'init') {
+        renderDuck(m.ducking);
+        renderNowPlaying(m.now_playing);
+        if (m.vibe_mode) document.getElementById('modeBtn').textContent = 'MODE: ' + m.vibe_mode.toUpperCase();
+      } else if (m.type === 'duck') {
+        renderDuck(m.state);
+      } else if (m.type === 'now_playing') {
+        renderNowPlaying(m.track);
+      } else if (m.type === 'mode') {
+        document.getElementById('modeBtn').textContent = 'MODE: ' + (m.mode || '').toUpperCase();
+      }
+    } catch (_) {}
+  };
+  ws.onclose = () => setTimeout(connectWs, 2000);
+}
+connectWs();
+</script>
+</body>
+</html>
