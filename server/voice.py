@@ -423,7 +423,7 @@ class LocalVoiceListener:
         if not text:
             self._emit({"status": "idle", "reason": "no_speech"})
         else:
-            self._emit({"status": "transcribed", "text": text, "alt_text": fallback_text})
+            self._emit({"status": "transcribed", "text": text})
 
     def _set_idle(self) -> None:
         with self._lock:
