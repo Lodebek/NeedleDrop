@@ -15,8 +15,9 @@ NeedleDrop itself is released under the **MIT License** (see [LICENSE](LICENSE))
 | **Electron** | https://github.com/electron/electron | **MIT** | Frameless desktop shell for the Winamp-inspired deck (`desktop/`). |
 | **pycaw** | https://github.com/AndreMiras/pycaw | **MIT** | Windows WASAPI audio-session monitoring for auto-ducking (`server/ducking.py`). |
 | **sounddevice** | https://github.com/spatialaudio/python-sounddevice | **MIT** | On-demand Windows microphone capture (`server/voice.py`, `server/wakeword.py`). |
-| **PyAV (`av`)** | https://github.com/PyAV-Org/PyAV | **BSD-3-Clause** | Audio decoding/resampling in `indexer/embed_clap.py` without system `ffmpeg` (bundles FFmpeg libs). |
+| **PyAV (`av`)** | https://github.com/PyAV-Org/PyAV | **BSD-3-Clause** | Audio decoding/resampling in `indexer/embed_clap.py`, read-only metadata fallback in `indexer/scan_metadata.py`, read-only mobile 160 kbps MP3 transcoding in `server/transcode.py`, and phone voice upload decoding in `server/app.py` (bundles FFmpeg libs, no system `ffmpeg` needed). |
 | **tinytag** | https://github.com/tinytag/tinytag | **MIT** | Read-only audio tag and stream property extraction in `indexer/scan_metadata.py`. |
+| **segno** | https://github.com/heuer/segno | **BSD-3-Clause** | Pure-Python inline SVG QR code generation for single-use phone pairing. |
 | **Ollama** | https://ollama.com | **MIT** | Local LLM runtime powering `server/dj_brain.py` (default: `qwen2.5:3b`). |
 
 ## Inspiration & Design References

@@ -1,8 +1,8 @@
 # NeedleDrop
 
-**Winamp-inspired, hands-free desktop DJ for your local music library with AI-generated tracks to fit your mood when your music doesn't.**
+**Winamp-inspired, hands-free desktop & mobile DJ for your local music library—with persistent Vibe Memory, zero-port-forwarding remote streaming, and on-demand local AI radio.**
 
-NeedleDrop indexes the music you already own (strictly read-only), lives in a compact retro Winamp-style Windows deck, smoothly **auto-ducks** whenever YouTube, calls, or games play audio, listens locally for **"Hey DJ"** or any keyboard media key, and—when your library doesn't hit the spot—spins up **endless local AI radio** on your RTX GPU.
+NeedleDrop indexes the music you already own (strictly read-only), lives in a compact retro Winamp-style Windows deck (and an installable phone/car PWA), smoothly **auto-ducks** whenever YouTube, calls, or games play audio, listens locally for **"Hey DJ"** or any keyboard media key, idles at **~1 GB total commit** for 24/7 operation, and—when your library doesn't hit the spot—auto-starts **endless local AI radio** on your RTX GPU and puts it back to sleep when idle.
 
 <p align="center">
   <img src="docs/screenshots/deck.png" alt="NeedleDrop Winamp-inspired desktop deck" width="420" />
@@ -20,18 +20,25 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 
 - **Read-only local library first:** Recursively indexes FLAC, MP3, WAV, M4A, OGG, Opus, and more into SQLite with `laion/larger_clap_music` embeddings—never touching or moving a single file in your music folder.
 - **Studio-over-live & quality-first deduplication:** Automatically prefers FLAC over MP3 and studio recordings over random live bootlegs when you ask for a song (and listens if you ask for the live/acoustic version).
-- **Natural-language DJ brain:** Runs locally via **Ollama (`qwen2.5:3b`)** (or optional OpenRouter). Handles era requests (*"90s Cake radio hits"*), version follow-ups (*"give me the studio version"*), and **sonic bridges** (*"bridge Yes to Miles Davis"*).
-- **Skip-driven vibe compass:** No creepy webcam or email mood tracking. `<15s` skips push recommendations away; full listens and `★ STAR` pull them closer (`DRIFT` / `LOCK` / `EXPLORE` modes).
+- **Natural-language DJ brain + instant fast-paths:** Runs locally via **Ollama (`qwen2.5:3b`)** (or optional OpenRouter). Fuzzy song-title matching recovers offline speech mishearings, while deterministic **`< 5ms` fast-paths** handle simple artist, mood, lock/unlock, freeform, and playback commands with zero LLM wait. Handles era requests (*"90s Cake radio hits"*), version follow-ups (*"give me the studio version"*), and **sonic bridges** (*"bridge Yes to Miles Davis"*).
+- **Skip-driven Vibe Compass & Persistent Vibe Memory:** No creepy webcam or email mood tracking. Early skips push recommendations away; full listens and `★ STAR` pull them closer (`DRIFT` / `LOCK` / `EXPLORE` modes). Active session state persists across restarts (`data/session_state.json`), and per-context **Vibe Memory** blends `70%` of your steered vibe when returning to a Genre or Mood.
+- **Mobile / Car Streaming PWA (`/car`):** Installable Home Screen app with:
+  - Read-only **`160 kbps` MP3** mobile transcoding (with **`HI-FI`** toggle) and bounded 25-file LRU disk cache.
+  - Background next-track pre-transcoding + **dual-`<audio>` pre-buffering** for near-gapless playback.
+  - Fast **stall watchdog** (`4.5s` start / `7s` mid-track) with 2 automatic cache-busted retries, auto-skip, and issue logging (`data/playback_issues.jsonl`), plus a live LCD status pill (`● PLAYING`, `◐ BUFFERING…`, `↻ RETRYING`, `❚❚ PAUSED`).
+  - Push-to-talk **Voice Request**, Lock Screen `MediaSession` controls, **8 audio-archetype Moods** (`Gym`, `Driving`, `Morning`, `Focus`, `Chill`, `Upbeat`, `Acoustic`, `Late Night`) + Decades + **`🎲 FREEFORM`** escape, non-interrupting **Lock Artist**, flat `QUEUE | ARTISTS | GENRES | ★ FAVS` tabs, and 7-day `localStorage` playback resume.
+- **Zero-port-forwarding remote access & QR pairing:** Binds strictly to `127.0.0.1:8787` (works behind **Tailscale Serve/Funnel** or **Cloudflare Tunnel** with zero open router or firewall ports). Click **`PHONE`** on the desktop deck for a single-use 15-minute QR code or invite link that issues a 30-day `HttpOnly; SameSite=Lax; Secure` HMAC session cookie, protected by login/`/api/generate` rate limits and WebSocket auth.
+- **24/7 Low-Memory Architecture (`~1 GB` idle commit):** Runs `faster-whisper` and CPU `CLAP` text encoding inside an idle-reaped subprocess (`server/ml_worker.py`, default 300s idle exit), auto-starts/auto-sleeps ACE-Step 1.5 on demand (default 600s idle), caps BLAS/OpenMP threads, applies an RMS silence gate to Vosk, pauses/throttles the desktop spectrum analyzer when idle or hidden, and verifies budgets via `scripts/check_footprint.py`.
 - **Windows WASAPI auto-ducking:** Detects active external audio sessions (`chrome.exe`, calls, games), fades NeedleDrop out and pauses automatically, then fades gently back in after a configurable quiet delay.
 - **Hands-free control (feet on the desk):**
   - **Press-Any-Key Configurator:** Low-level Windows hook (`WH_KEYBOARD_LL`) captures dead keys and Logitech/media keys (e.g. `Media Select (Music)`, `Media Next`, `Media Play/Pause`).
   - **100% offline `"Hey DJ"` wake word:** Full-vocabulary Vosk listener with a rolling audio buffer for one-breath commands, automatically releasing the mic during calls or YouTube playback.
   - **Local Whisper dictation:** `faster-whisper` (`small.en`, CPU int8) fused with Vosk transcripts for accurate artist names.
-  - **LAN Wi-Fi Phone Remote:** Open `http://<your-ip>:8787/remote` on your phone for giant Skip / Star / Play / DJ command buttons.
-- **Endless Local AI Radio (ACE-Step 1.5 + `nano-vllm`):**
-  - Say *"Hey DJ, generate me some coffee house jazz"* to launch an endless local station with a **Fast-Start ramp** (`45s` opener → `90s` → `120s`), automatically prefetching the next track in the background while the current one plays.
-  - Swap tracks cleanly between genres (epoch-based cancellation discards stale jobs) or say *"stop generating"* / ask for any library artist to return to your local collection.
-  - One-click **`★ KEEP AI`** saves favorites to `data/favorites/`; **`✕ TRASH AI`** deletes temp files and moves on.
+  - **LAN Wi-Fi Phone Remote:** Open `http://<your-ip>:8787/remote` on your home network for quick Skip / Star / Play / DJ command buttons.
+- **Endless Local AI Radio & Riffing (ACE-Step 1.5 + `nano-vllm`):**
+  - Say *"Hey DJ, generate me some coffee house jazz"* to launch an endless local station with a **Fast-Start ramp** (`45s` opener → `90s` → `120s`), or tap **`⚡ RIFF THIS`** / say *"riff on this track"* to queue a copyright-clean AI variation right behind the current song (`after_current=True`).
+  - Per-`client_id` isolation keeps desktop and phone AI sessions from hijacking each other; WebSocket reconnects deliver any ready `pending_tracks` automatically.
+  - Instant **`■ STOP AI`** purges queued temp AI tracks and returns straight to your library (preserving any active artist lock). One-click **`★ STAR / KEEP AI`** saves favorites to `data/favorites/`.
 
 ---
 
@@ -44,6 +51,8 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 | **AI Radio — Warm 45s Opener** | ACE-Step 1.5 turbo + `0.6B` LM (`nano-vllm`) | **`12.6s`** (**2.7× faster**) |
 | **AI Radio — Warm 90s Track** | ACE-Step 1.5 turbo + `0.6B` LM (`nano-vllm`) | **`19.4s`** (**4.6× faster than real time**) |
 | **CLAP Search / Whisper / Vosk** | CPU int8 / fp32 in-memory | **0 MB VRAM** (never fights AI generation) |
+| **24/7 Idle Footprint (Backend + Electron)** | ACE-Step & ML Worker asleep | **~0.7–1.0 GB total commit, 0 MB VRAM** |
+| **Simple Voice Fast-Paths** | Artist / Mood / Lock / Freeform | **`< 100 ms` server latency** (skips Ollama) |
 
 *Cold first track after starting ACE-Step 1.5 takes ~99s due to one-time model loading and `nano-vllm` CUDA graph compilation; every track after that is 12–19s.*
 
@@ -53,14 +62,17 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 
 ```mermaid
 flowchart LR
-    Deck["Electron Winamp-style Deck\n(desktop/)"] <-->|HTTP 206 / WS| API["FastAPI Backend (:8787)"]
-    Phone["Wi-Fi Phone Remote\n(/remote)"] <-->|HTTP / WS| API
-    API --> Sonic["CLAP Sonic Engine\n(CPU, 0 MB VRAM)"]
-    API --> Brain["DJ Brain\n(Ollama qwen2.5:3b)"]
+    Deck["Electron Winamp-style Deck\n(desktop/)"] <-->|HTTP 206 / WS| API["FastAPI Backend\n(127.0.0.1:8787)"]
+    Car["Mobile / Car PWA (/car)\nDual-Audio + Watchdog"] <-->|HTTPS Reverse Proxy\n(Tailscale / Cloudflare)| Auth["auth.py\nQR Pairing & HMAC Cookie"]
+    Auth <--> API
+    API --> Transcode["transcode.py\n160k MP3 + Prefetch"]
+    API --> Sonic["CLAP Sonic Engine +\nVibe Memory (CPU)"]
+    API --> Brain["DJ Brain\nFast-Paths + Ollama"]
     API --> Duck["WASAPI Auto-Duck\n(pycaw)"]
     API --> Keys["WH_KEYBOARD_LL\nPress-Any-Key Hook"]
-    API --> Voice["Vosk Wake Word +\nfaster-whisper small.en"]
-    API --> Gen["AI Radio Manager\n(Fast-Start + Epoch Queue)"]
+    API --> Wake["Vosk Wake Word\n(RMS Silence Gate)"]
+    API --> ML["ml_worker.py (idle-reaped)\nWhisper small.en + CLAP"]
+    API --> Gen["AI Radio Manager\n(Auto-Start / Auto-Sleep)"]
     Gen --> Ace["ACE-Step 1.5 (:8001)\nisolated .venv + nano-vllm"]
 ```
 
@@ -135,17 +147,43 @@ ACESTEP_NO_INIT=true
 *(If `nano-vllm` has issues on your GPU/driver, switch `ACESTEP_LM_BACKEND=pt`.)*
 
 ### 6. Launch NeedleDrop
-Double-click **`start_needledrop.bat`** (starts Ollama, ACE-Step 1.5 if installed, the FastAPI backend on `:8787`, and the desktop deck).
+Double-click **`start_needledrop.bat`** (starts Ollama, the FastAPI backend bound to `127.0.0.1:8787` with `--no-access-log`, and the desktop deck; ACE-Step 1.5 auto-starts on demand when you Riff/Generate and auto-sleeps when idle).
 
 Click **`KEYS`** on the deck to bind any keyboard or media key.
+
+### 7. Remote Phone / Car Streaming (Optional)
+NeedleDrop binds strictly to `127.0.0.1:8787` so it sits cleanly behind a zero-port-forwarding HTTPS tunnel such as **Tailscale Serve/Funnel** or **Cloudflare Tunnel**:
+
+1. Expose `http://127.0.0.1:8787` on HTTPS (example using Tailscale):
+   ```powershell
+   # Private tailnet-only (devices signed into your Tailscale account):
+   tailscale serve --bg --https=8443 http://127.0.0.1:8787
+   # Or public HTTPS (no phone VPN app needed; protected by QR pairing + auth):
+   tailscale funnel --bg --https=8443 http://127.0.0.1:8787
+   ```
+2. Set your external base URL in a gitignored `.env` file in the repo root:
+   ```env
+   NEEDLEDROP_REMOTE_URL=https://your-host.example.com:8443
+   ```
+   *(Optionally add `NEEDLEDROP_ALLOWED_USERS=you@example.com` if using Tailscale identity headers.)*
+3. Click **`PHONE`** on the desktop deck to display a single-use 15-minute QR code (or copy the invite link). Scan it once on your phone to stay signed in for 30 days—and optionally use Chrome's menu (**Install app / Add to Home screen**) to install **`NeedleDrop`**.
+
+To verify memory and CPU budgets anytime:
+```powershell
+.venv\Scripts\python.exe scripts/check_footprint.py --require-acestep-asleep
+```
 
 ---
 
 ## Example Commands (Voice or Text)
 
-- *"Hey DJ, play me some 90s Cake — the stuff I would have heard on the radio."*
+- *"Play All Along the Watchtower."* (fuzzy title matching recovers offline speech mishearings)
+- *"Play me some 90s Cake — the stuff I would have heard on the radio."*
+- *"Lock Jethro Tull."* / *"Unlock artist."* (locks without cutting off the current song)
+- *"Gym mood."* / *"Freeform."* (instant fast-path switching with remembered vibes)
 - *"Give me the studio version."*
 - *"Bridge Yes to Miles Davis."*
+- *"Riff on this track."* (queues a copyright-clean AI variation right after the current song)
 - *"Hey DJ, generate me some coffee house jazz."*
 - *"Keep this"* / *"Trash this"* (on AI-generated tracks)
 - *"Hey DJ, stop generating"* (returns cleanly to your local library)
@@ -157,7 +195,7 @@ Click **`KEYS`** on the deck to bind any keyboard or media key.
 
 - All audio indexing, voice recognition, wake-word detection, LLM routing, and AI music generation run **100% locally** by default (optional OpenRouter support is disabled unless `OPENROUTER_API_KEY` is explicitly set).
 - NeedleDrop **never** writes to, renames, or deletes files inside your music library folder.
-- `data/`, `upstream/`, `.env`, databases, and generated audio are excluded via `.gitignore`.
+- `data/`, `upstream/`, `.env`, databases, session state, transcode cache, playback logs, and generated audio are excluded via `.gitignore`.
 
 ---
 

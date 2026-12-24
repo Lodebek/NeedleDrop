@@ -1,5 +1,5 @@
 const API = "http://127.0.0.1:8787";
-const WS_URL = "ws://127.0.0.1:8787/ws";
+const WS_URL = "ws://127.0.0.1:8787/ws?client_id=desktop";
 
 const audio = document.getElementById("audio");
 const clockEl = document.getElementById("clock");
@@ -27,6 +27,11 @@ const voiceMeterFill = document.getElementById("voiceMeterFill");
 const micSelect = document.getElementById("micSelect");
 const phonePopover = document.getElementById("phonePopover");
 const phoneUrlEl = document.getElementById("phoneUrl");
+const phoneQrEl = document.getElementById("phoneQr");
+const phoneCloseBtn = document.getElementById("phoneCloseBtn");
+const phoneNewQrBtn = document.getElementById("phoneNewQrBtn");
+const phoneCopyBtn = document.getElementById("phoneCopyBtn");
+let lastPairUrl = "";
 const keysOverlay = document.getElementById("keysOverlay");
 const keysListEl = document.getElementById("keysList");
 const keysHookStatusEl = document.getElementById("keysHookStatus");
@@ -408,12 +413,39 @@ async function runDjCommand(text, altText = "") {
       await handleStar();
       return;
     } else if (res.control_action === "stop_generate") {
-      aiRadioActive = false;
-      waitingForAiTrack = false;
-      syncRiffButton();
-      await apiJson("/api/generate/stop", { method: "POST" }).catch(() => {});
-      sessionLabelEl.textContent = "";
-      toast("Stopped AI Radio — say what to play next or hit ▶ for library.");
+      await exitAiRadio();
+      return;
+    } else if (res.control_action === "lock_artist") {
+      if (res.vibe_mode) {
+        vibeMode = res.vibe_mode;
+        modeBtn.textContent = vibeMode.toUpperCase();
+      }
+      if (res.session_label) sessionLabelEl.textContent = res.session_label.toUpperCase();
+      const lockedLow = (res.locked_artist || "").trim().toLowerCase();
+      const sameArtist = Boolean(
+        lockedLow &&
+        currentTrack &&
+        !currentTrack.is_generated &&
+        (currentTrack.artist || "").trim().toLowerCase() === lockedLow
+      );
+      if (sameArtist) {
+        const upcoming = (res.tracks || []).filter((t) => t && String(t.id) !== String(currentTrack.id));
+        queue = [currentTrack, ...upcoming];
+        currentIdx = 0;
+        renderPlaylist();
+        toast(`Locked strictly to ${res.locked_artist} — keeping current song playing.`);
+      } else if (res.tracks && res.tracks.length > 0) {
+        queue = res.tracks;
+        await playTrack(queue[0], 0);
+      }
+      return;
+    } else if (res.control_action === "unlock_artist") {
+      if (res.vibe_mode) {
+        vibeMode = res.vibe_mode;
+        modeBtn.textContent = vibeMode.toUpperCase();
+      }
+      if (res.session_label) sessionLabelEl.textContent = res.session_label.toUpperCase();
+      toast(res.summary || "Artist lock cleared — drifting freely again.");
       return;
     } else if (res.control_action === "generate") {
       const plan = res.plan || {};
@@ -440,6 +472,7 @@ async function runDjCommand(text, altText = "") {
             explicit_duration: Boolean(plan.explicit_duration),
             continuous: true,
             after_current: useAfterCurrent,
+            client_id: "desktop",
           }),
         });
         if (!gRes || gRes.ok === false) {
@@ -611,7 +644,8 @@ async function pollStatus() {
       modeBtn.textContent = vibeMode.toUpperCase();
     }
     if (st.generator && typeof st.generator.radio_active === "boolean") {
-      aiRadioActive = st.generator.radio_active;
+      const owner = st.generator.radio_client_id;
+      aiRadioActive = Boolean(st.generator.radio_active && (!owner || owner === "desktop"));
       syncRiffButton();
     }
     if (st.hotkeys) renderHotkeys(st.hotkeys);
@@ -842,6 +876,7 @@ function connectWs() {
       } else if (m.type === "voice") {
         handleVoiceEvent(m);
       } else if (m.type === "generate") {
+        if (m.client_id && m.client_id !== "desktop") return;
         if (m.status === "station_started") {
           aiRadioActive = true;
           aiRadioEpoch = m.epoch || aiRadioEpoch;
@@ -948,39 +983,80 @@ function connectWs() {
   };
 }
 
-// 20-bar Winamp spectrum analyzer with falling peak caps
-function drawSpectrum() {
-  requestAnimationFrame(drawSpectrum);
-  const w = specCanvas.width;
-  const h = specCanvas.height;
+// 20-bar Winamp spectrum analyzer with falling peak caps (runs only while playing & visible, ~25 FPS)
+let specRafId = null;
+let lastSpecTs = 0;
+
+function clearSpectrum() {
   specCtx.fillStyle = "#040906";
-  specCtx.fillRect(0, 0, w, h);
+  specCtx.fillRect(0, 0, specCanvas.width, specCanvas.height);
+}
 
-  const bars = 20;
-  const bw = 4;
-  const gap = 2;
-  if (analyser && !audio.paused) {
-    analyser.getByteFrequencyData(freqData);
-  }
-  for (let i = 0; i < bars; i++) {
-    const raw = analyser && !audio.paused ? freqData[Math.min(freqData.length - 1, Math.floor(i * 1.3))] / 255 : 0;
-    const bh = Math.round(raw * (h - 2));
-    if (raw > peaks[i]) peaks[i] = raw;
-    else peaks[i] = Math.max(0, peaks[i] - 0.018);
-
-    const x = i * (bw + gap);
-    for (let y = 0; y < bh; y += 3) {
-      const ratio = y / h;
-      specCtx.fillStyle = ratio > 0.75 ? "#ff4455" : ratio > 0.48 ? "#ffd44d" : "#00ff66";
-      specCtx.fillRect(x, h - y - 2, bw, 2);
-    }
-    const py = h - Math.round(peaks[i] * (h - 2)) - 2;
-    if (peaks[i] > 0.04) {
-      specCtx.fillStyle = "#d9ffe8";
-      specCtx.fillRect(x, Math.max(0, py), bw, 1);
-    }
+function stopSpectrum() {
+  if (specRafId !== null) {
+    cancelAnimationFrame(specRafId);
+    specRafId = null;
   }
 }
+
+function startSpectrum() {
+  if (specRafId !== null || document.hidden) return;
+  lastSpecTs = 0;
+  specRafId = requestAnimationFrame(drawSpectrumFrame);
+}
+
+function drawSpectrumFrame(ts) {
+  specRafId = null;
+  if (document.hidden) return;
+
+  if (ts - lastSpecTs >= 40) {
+    lastSpecTs = ts;
+    const w = specCanvas.width;
+    const h = specCanvas.height;
+    specCtx.fillStyle = "#040906";
+    specCtx.fillRect(0, 0, w, h);
+
+    const bars = 20;
+    const bw = 4;
+    const gap = 2;
+    let anyActive = false;
+    if (analyser && !audio.paused) {
+      analyser.getByteFrequencyData(freqData);
+    }
+    for (let i = 0; i < bars; i++) {
+      const raw = analyser && !audio.paused ? freqData[Math.min(freqData.length - 1, Math.floor(i * 1.3))] / 255 : 0;
+      const bh = Math.round(raw * (h - 2));
+      if (raw > peaks[i]) peaks[i] = raw;
+      else peaks[i] = Math.max(0, peaks[i] - 0.03);
+      if (peaks[i] > 0.04) anyActive = true;
+
+      const x = i * (bw + gap);
+      for (let y = 0; y < bh; y += 3) {
+        const ratio = y / h;
+        specCtx.fillStyle = ratio > 0.75 ? "#ff4455" : ratio > 0.48 ? "#ffd44d" : "#00ff66";
+        specCtx.fillRect(x, h - y - 2, bw, 2);
+      }
+      const py = h - Math.round(peaks[i] * (h - 2)) - 2;
+      if (peaks[i] > 0.04) {
+        specCtx.fillStyle = "#d9ffe8";
+        specCtx.fillRect(x, Math.max(0, py), bw, 1);
+      }
+    }
+
+    if (audio.paused && !anyActive) {
+      clearSpectrum();
+      return;
+    }
+  }
+
+  specRafId = requestAnimationFrame(drawSpectrumFrame);
+}
+
+audio.addEventListener("play", startSpectrum);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopSpectrum();
+  else if (!audio.paused) startSpectrum();
+});
 
 // Wire DOM controls
 document.getElementById("playBtn").onclick = () => {
@@ -1001,15 +1077,34 @@ document.getElementById("nextBtn").onclick = () => playNext(false);
 document.getElementById("nopeBtn").onclick = () => handleNope(false);
 document.getElementById("banBtn").onclick = () => handleNope(true);
 document.getElementById("starBtn").onclick = handleStar;
+async function exitAiRadio() {
+  aiRadioActive = false;
+  waitingForAiTrack = false;
+  syncRiffButton();
+  await apiJson("/api/generate/stop?client_id=desktop", { method: "POST" }).catch(() => {});
+  const wasPlayingAi = Boolean(currentTrack && currentTrack.is_generated && !currentTrack.is_favorite);
+  queue = queue.filter((t) => !(t && t.is_generated && !t.is_favorite));
+  if (wasPlayingAi) {
+    currentIdx = -1;
+    sessionLabelEl.textContent = "";
+    if (queue.length > 0) {
+      await playTrack(queue[0], 0);
+    } else {
+      await refreshQueue();
+      if (queue.length > 0) await playTrack(queue[0], 0);
+    }
+    toast("Exited AI Radio — back to your library.");
+  } else {
+    renderPlaylist();
+    sessionLabelEl.textContent = "";
+    toast("Stopped AI Radio & cleared queued AI tracks.");
+  }
+}
+
 if (riffBtn) {
   riffBtn.onclick = async () => {
-    if (aiRadioActive) {
-      aiRadioActive = false;
-      waitingForAiTrack = false;
-      syncRiffButton();
-      await apiJson("/api/generate/stop", { method: "POST" }).catch(() => {});
-      sessionLabelEl.textContent = "";
-      toast("Stopped AI Radio.");
+    if (aiRadioActive || (currentTrack && currentTrack.is_generated && !currentTrack.is_favorite)) {
+      await exitAiRadio();
     } else if (currentTrack) {
       runDjCommand("riff on this track");
     } else {
@@ -1044,7 +1139,39 @@ document.getElementById("keysCancelBtn").onclick = async () => {
   } catch (_) {}
 };
 document.getElementById("openKeysFromSettings").onclick = openKeysOverlay;
-document.getElementById("phoneBtn").onclick = () => phonePopover.classList.toggle("hidden");
+async function refreshPairQr() {
+  if (!phoneQrEl) return;
+  phoneQrEl.textContent = "Generating...";
+  lastPairUrl = "";
+  try {
+    const data = await apiJson("/api/auth/pair-code", { method: "POST" });
+    if (data.svg) phoneQrEl.innerHTML = data.svg;
+    if (data.display_url && phoneUrlEl) phoneUrlEl.textContent = data.display_url;
+    if (data.url) lastPairUrl = data.url;
+  } catch (e) {
+    phoneQrEl.textContent = "QR error";
+  }
+}
+
+document.getElementById("phoneBtn").onclick = () => {
+  const opening = phonePopover.classList.contains("hidden");
+  phonePopover.classList.toggle("hidden");
+  if (opening) refreshPairQr();
+};
+if (phoneCloseBtn) phoneCloseBtn.onclick = () => phonePopover.classList.add("hidden");
+if (phoneNewQrBtn) phoneNewQrBtn.onclick = refreshPairQr;
+if (phoneCopyBtn) {
+  phoneCopyBtn.onclick = async () => {
+    if (!lastPairUrl) return;
+    try {
+      await navigator.clipboard.writeText(lastPairUrl);
+      phoneCopyBtn.textContent = "COPIED!";
+      setTimeout(() => { phoneCopyBtn.textContent = "COPY LINK"; }, 1500);
+    } catch (_) {
+      toast("Copy failed — use http://127.0.0.1:8787/pair");
+    }
+  };
+}
 document.getElementById("plBtn").onclick = () => {
   if (shade) return;
   expanded = !expanded;
@@ -1161,6 +1288,9 @@ window.ambiance.on("window:mode-changed", (mode) => {
   try {
     if (await window.ambiance.shouldOpenKeys()) openKeysOverlay();
   } catch (_) {}
-  setInterval(pollStatus, 5000);
-  drawSpectrum();
+  setInterval(() => {
+    if (!document.hidden) pollStatus();
+  }, 30000);
+  clearSpectrum();
+  if (!audio.paused) startSpectrum();
 })();

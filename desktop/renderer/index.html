@@ -98,11 +98,23 @@
       <div class="voice-meter hidden" id="voiceMeter"><div class="voice-meter-fill" id="voiceMeterFill"></div></div>
       <div class="dj-toast" id="djToast"></div>
 
-      <!-- Phone Popover -->
+      <!-- Phone QR Pairing Overlay -->
       <div class="phone-popover hidden" id="phonePopover">
-        <div class="pop-title">WIFI PHONE REMOTE</div>
-        <div class="pop-url" id="phoneUrl">http://127.0.0.1:8787/remote</div>
-        <div class="pop-hint">Open on your phone (same Wi-Fi) for giant Skip / Star / Voice DJ buttons.</div>
+        <div class="pop-header">
+          <span class="pop-title">CAR / PHONE PAIRING</span>
+          <button class="wbtn wbtn-sm" id="phoneCloseBtn" title="Close">✕</button>
+        </div>
+        <div class="pop-body">
+          <div class="pop-qr" id="phoneQr">Loading...</div>
+          <div class="pop-info">
+            <div class="pop-url" id="phoneUrl">http://127.0.0.1:8787/car</div>
+            <div class="pop-hint">Scan QR or text the link — single-use (15 min), logs in for 30 days, zero phone apps needed.</div>
+            <div class="pop-actions">
+              <button class="wbtn wbtn-sm pop-new-btn" id="phoneNewQrBtn">NEW QR</button>
+              <button class="wbtn wbtn-sm pop-copy-btn" id="phoneCopyBtn">COPY LINK</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Press-Any-Key Configurator Overlay -->

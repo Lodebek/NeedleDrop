@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -70,6 +71,8 @@ class AceStepGenerator:
         base_url: str | None = None,
         staging_dir: str = "data/generated",
         favorites_dir: str = "data/favorites",
+        acestep_dir: str | None = None,
+        idle_shutdown_sec: float | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.base_url = (
@@ -79,6 +82,13 @@ class AceStepGenerator:
         ).rstrip("/")
         self.staging_dir = Path(staging_dir)
         self.favorites_dir = Path(favorites_dir)
+        self.acestep_dir = Path(
+            acestep_dir or os.environ.get("NEEDLEDROP_ACESTEP_DIR", "upstream/ACE-Step-1.5")
+        )
+        if idle_shutdown_sec is None:
+            env_idle = os.environ.get("NEEDLEDROP_ACESTEP_IDLE_SEC")
+            idle_shutdown_sec = float(env_idle) if env_idle is not None else 600.0
+        self.idle_shutdown_sec = max(0.0, float(idle_shutdown_sec))
         self.on_event = on_event
 
         self._lock = threading.Lock()
@@ -92,6 +102,11 @@ class AceStepGenerator:
         self._tracks: dict[str, tuple[str, str, dict[str, Any]]] = {}  # gen_id -> (path, ext, meta)
         self._recent_staged: list[str] = []
         self._health_cache: tuple[float, bool, str | None] = (0.0, False, None)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._managed_pid: int | None = None
+        self._log_fh: Any = None
+        self._starting_server: bool = False
+        self._last_activity_ts: float = time.monotonic()
 
         self.staging_dir.mkdir(parents=True, exist_ok=True)
         self.favorites_dir.mkdir(parents=True, exist_ok=True)
@@ -117,27 +132,239 @@ class AceStepGenerator:
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"
 
-    def check_health(self) -> dict[str, Any]:
+    def _acestep_python(self) -> Path:
+        if os.name == "nt":
+            return self.acestep_dir / ".venv" / "Scripts" / "python.exe"
+        return self.acestep_dir / ".venv" / "bin" / "python"
+
+    def _can_autostart(self) -> bool:
+        return self._acestep_python().is_file()
+
+    def _managed_alive(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    def _start_server_process(self) -> None:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return
+            py = self._acestep_python()
+            if not py.is_file():
+                raise RuntimeError(f"ACE-Step Python not found at {py}")
+            log_path = self.staging_dir.parent / "acestep_sidecar.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._log_fh is not None:
+                try:
+                    self._log_fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            log_fh = open(log_path, "wb")
+            parsed = urllib.parse.urlparse(self.base_url)
+            host = parsed.hostname or "127.0.0.1"
+            port = str(parsed.port or 8001)
+            cmd = [
+                str(py.resolve()),
+                "-m",
+                "uvicorn",
+                "acestep.api_server:app",
+                "--host",
+                host,
+                "--port",
+                port,
+                "--workers",
+                "1",
+            ]
+            kwargs: dict[str, Any] = {
+                "cwd": str(self.acestep_dir.resolve()),
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_fh,
+                "stderr": subprocess.STDOUT,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            try:
+                proc = subprocess.Popen(cmd, **kwargs)
+            except Exception:
+                log_fh.close()
+                raise
+            self._proc = proc
+            self._managed_pid = proc.pid
+            self._log_fh = log_fh
+            self._starting_server = True
+            self._last_activity_ts = time.monotonic()
+            print(f"[gen] Auto-starting ACE-Step sidecar (PID {proc.pid}) on {self.base_url}...", flush=True)
+
+    def _stop_server_process(self, reason: str = "idle_timeout") -> bool:
+        with self._lock:
+            proc = self._proc
+            pid = self._managed_pid
+            log_fh = self._log_fh
+            self._proc = None
+            self._managed_pid = None
+            self._log_fh = None
+            self._starting_server = False
+            self._health_cache = (time.monotonic(), False, "asleep")
+        if proc is None:
+            if log_fh is not None:
+                try:
+                    log_fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return False
+        try:
+            if proc.poll() is None:
+                if os.name == "nt" and pid is not None:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10.0,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    )
+                else:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            if log_fh is not None:
+                try:
+                    log_fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        print(f"[gen] Stopped ACE-Step sidecar (PID {pid}, reason={reason}) to reclaim RAM/commit", flush=True)
+        self._emit({"type": "generate", "status": "server_stopped", "reason": reason})
+        return True
+
+    def _ensure_server_ready(self, job_epoch: int, client_id: str = "desktop", timeout: float = 90.0) -> None:
+        ok, _ = self._probe_health(timeout=1.5)
+        if ok:
+            with self._lock:
+                self._starting_server = False
+                self._health_cache = (time.monotonic(), True, None)
+            return
+        if not self._can_autostart():
+            raise RuntimeError("ACE-Step 1.5 server on :8001 is not running")
+        self._start_server_process()
+        self._emit(
+            {
+                "type": "generate",
+                "status": "generating",
+                "client_id": client_id,
+                "epoch": job_epoch,
+                "elapsed_sec": 0,
+                "title": "Waking ACE-Step...",
+            }
+        )
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                if self._stop_event.is_set():
+                    raise RuntimeError("Backend shutting down")
+                with self._lock:
+                    if self._epoch != job_epoch:
+                        return
+                    dead = self._proc is not None and self._proc.poll() is not None
+                if dead:
+                    raise RuntimeError("ACE-Step sidecar exited during startup (see data/acestep_sidecar.log)")
+                ok, _ = self._probe_health(timeout=1.5)
+                if ok:
+                    with self._lock:
+                        self._starting_server = False
+                        self._health_cache = (time.monotonic(), True, None)
+                    print(f"[gen] ACE-Step sidecar is ready on {self.base_url}", flush=True)
+                    return
+                time.sleep(1.5)
+            raise TimeoutError(f"ACE-Step sidecar did not become healthy within {timeout:.0f}s")
+        finally:
+            with self._lock:
+                if self._starting_server:
+                    self._starting_server = False
+
+    def sleep_server(self, reason: str = "manual") -> dict[str, Any]:
+        self.stop_radio(reason=reason)
+        stopped = self._stop_server_process(reason=reason)
+        return {"ok": True, "stopped": stopped, "reason": reason}
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        self._stop_server_process(reason="shutdown")
+
+    def get_pending_tracks(self, client_id: str | None = None) -> list[dict[str, Any]]:
+        """Return ready, unplayed generated tracks for the active station (optionally scoped by client_id)."""
+        with self._lock:
+            if self._radio is None:
+                return []
+            if client_id is not None and (self._radio.get("client_id") or "desktop") != client_id:
+                return []
+            return [
+                dict(self._tracks[gid][2])
+                for gid in self._radio["unplayed_ids"]
+                if gid in self._tracks
+            ]
+
+    def check_health(self, client_id: str | None = None) -> dict[str, Any]:
         now = time.monotonic()
+        can_auto = self._can_autostart()
+        managed_alive = self._managed_alive()
         with self._lock:
             c_ts, c_ok, c_err = self._health_cache
-        if (now - c_ts) >= 8.0:
-            ok, err = self._probe_health(timeout=1.5)
+            radio_active = self._radio is not None
+        asleep_idle = can_auto and not managed_alive and not radio_active and not c_ok
+        cache_ttl = 60.0 if asleep_idle else 8.0
+        if c_ts == 0.0 or (now - c_ts) >= cache_ttl:
+            parsed = urllib.parse.urlparse(self.base_url)
+            probe_timeout = 0.25 if (parsed.hostname or "") in {"127.0.0.1", "localhost"} else 1.5
+            ok, err = self._probe_health(timeout=probe_timeout)
             with self._lock:
                 self._health_cache = (now, ok, err)
         else:
             ok, err = c_ok, c_err
         with self._lock:
+            radio_owner = self._radio.get("client_id") if self._radio else None
+            radio_matches = (
+                (self._radio is not None)
+                if client_id is None
+                else (self._radio is not None and (radio_owner or "desktop") == client_id)
+            )
+            pending = (
+                [
+                    dict(self._tracks[gid][2])
+                    for gid in self._radio["unplayed_ids"]
+                    if gid in self._tracks
+                ]
+                if (radio_matches and self._radio is not None)
+                else []
+            )
+            reported_err = self._last_error if (ok or can_auto) else (self._last_error or err)
             return {
-                "available": ok,
+                "available": bool(ok or can_auto),
+                "running": ok,
+                "starting": self._starting_server,
+                "can_autostart": can_auto,
+                "idle_shutdown_sec": self.idle_shutdown_sec,
                 "url": self.base_url,
                 "busy": self._gpu_busy,
-                "radio_active": self._radio is not None,
-                "radio_title": self._radio["title"] if self._radio else None,
+                "radio_active": radio_matches,
+                "radio_client_id": radio_owner,
+                "radio_title": self._radio["title"] if (radio_matches and self._radio is not None) else None,
                 "radio_epoch": self._epoch,
-                "buffered_ahead": len(self._radio["unplayed_ids"]) if self._radio else 0,
-                "active_job": dict(self._active_job) if self._active_job else None,
-                "last_error": self._last_error if not ok or self._last_error else err,
+                "buffered_ahead": len(self._radio["unplayed_ids"]) if (radio_matches and self._radio is not None) else 0,
+                "active_job": dict(self._active_job) if (self._active_job and radio_matches) else None,
+                "pending_tracks": pending,
+                "last_error": reported_err,
             }
 
     def _post_json(self, path: str, body: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
@@ -161,21 +388,23 @@ class AceStepGenerator:
         explicit_duration: bool = False,
         continuous: bool = True,
         after_current: bool = False,
+        client_id: str = "desktop",
     ) -> dict[str, Any]:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
             return {"ok": False, "error": "Empty generation prompt."}
         clean_title = (title or "AI Track").strip() or "AI Track"
+        clean_client = (client_id or "desktop").strip() or "desktop"
         dur = max(30, min(240, int(duration_sec or 90)))
 
-        ok, err = self._probe_health(timeout=2.0)
+        ok, err = self._probe_health(timeout=1.5)
         with self._lock:
             self._health_cache = (time.monotonic(), ok, err)
-        if not ok:
+        if not ok and not self._can_autostart():
             msg = "ACE-Step 1.5 server on :8001 is not running"
             with self._lock:
                 self._last_error = f"{msg} ({err})" if err else msg
-            self._emit({"type": "generate", "status": "error", "title": clean_title, "error": msg})
+            self._emit({"type": "generate", "status": "error", "client_id": clean_client, "title": clean_title, "error": msg})
             return {"ok": False, "error": msg}
 
         with self._lock:
@@ -183,8 +412,10 @@ class AceStepGenerator:
             epoch = self._epoch
             waiting_gpu = self._gpu_busy
             self._last_error = None
+            self._last_activity_ts = time.monotonic()
             self._radio = {
                 "epoch": epoch,
+                "client_id": clean_client,
                 "title": clean_title,
                 "base_prompt": clean_prompt,
                 "instrumental": bool(instrumental),
@@ -198,7 +429,7 @@ class AceStepGenerator:
             self._wake_event.set()
 
         print(
-            f"[gen] Station started epoch={epoch} title={clean_title!r} continuous={continuous} "
+            f"[gen] Station started epoch={epoch} client={clean_client} title={clean_title!r} continuous={continuous} "
             f"after_current={after_current} explicit_dur={explicit_duration} waiting_gpu={waiting_gpu}",
             flush=True,
         )
@@ -206,6 +437,7 @@ class AceStepGenerator:
             {
                 "type": "generate",
                 "status": "station_started",
+                "client_id": clean_client,
                 "epoch": epoch,
                 "title": clean_title,
                 "waiting_gpu": waiting_gpu,
@@ -216,6 +448,7 @@ class AceStepGenerator:
         return {
             "ok": True,
             "epoch": epoch,
+            "client_id": clean_client,
             "title": clean_title,
             "status": "generating",
             "continuous": bool(continuous),
@@ -223,18 +456,25 @@ class AceStepGenerator:
             "waiting_gpu": waiting_gpu,
         }
 
-    def stop_radio(self, reason: str = "stopped") -> dict[str, Any]:
+    def stop_radio(self, reason: str = "stopped", client_id: str | None = None) -> dict[str, Any]:
         changed = False
+        stopped_client: str | None = None
         with self._lock:
             if self._radio is not None:
+                if client_id and self._radio.get("client_id") not in {client_id, None}:
+                    return {"ok": True, "radio_active": True, "epoch": self._epoch}
+                stopped_client = self._radio.get("client_id") or client_id
                 self._epoch += 1
                 self._radio = None
                 changed = True
             epoch = self._epoch
             self._wake_event.set()
         if changed:
-            print(f"[gen] Station stopped epoch={epoch} reason={reason}", flush=True)
-            self._emit({"type": "generate", "status": "stopped", "epoch": epoch, "reason": reason})
+            print(f"[gen] Station stopped epoch={epoch} client={stopped_client} reason={reason}", flush=True)
+            ev: dict[str, Any] = {"type": "generate", "status": "stopped", "epoch": epoch, "reason": reason}
+            if stopped_client:
+                ev["client_id"] = stopped_client
+            self._emit(ev)
         return {"ok": True, "radio_active": False, "epoch": epoch}
 
     def mark_playing(self, gen_id: str) -> None:
@@ -292,6 +532,7 @@ class AceStepGenerator:
                         job_spec = {
                             "gen_id": gen_id,
                             "epoch": radio["epoch"],
+                            "client_id": radio.get("client_id") or "desktop",
                             "track_num": track_num,
                             "station_title": radio["title"],
                             "title": display_title,
@@ -316,6 +557,14 @@ class AceStepGenerator:
                     self._wake_event.clear()
 
             if job_spec is None:
+                if (
+                    self.idle_shutdown_sec > 0
+                    and self._managed_alive()
+                    and not self._gpu_busy
+                    and (time.monotonic() - self._last_activity_ts) >= self.idle_shutdown_sec
+                ):
+                    self.stop_radio(reason="idle_timeout")
+                    self._stop_server_process(reason="idle_timeout")
                 self._wake_event.wait(timeout=1.0)
                 continue
 
@@ -324,6 +573,7 @@ class AceStepGenerator:
     def _execute_job(self, spec: dict[str, Any]) -> None:
         gen_id = spec["gen_id"]
         job_epoch = spec["epoch"]
+        client_id = spec.get("client_id") or "desktop"
         track_num = spec["track_num"]
         title = spec["title"]
         prompt = spec["prompt"]
@@ -335,6 +585,7 @@ class AceStepGenerator:
             {
                 "type": "generate",
                 "status": "generating",
+                "client_id": client_id,
                 "job_id": gen_id,
                 "epoch": job_epoch,
                 "track_num": track_num,
@@ -346,6 +597,11 @@ class AceStepGenerator:
             }
         )
         try:
+            self._ensure_server_ready(job_epoch, client_id=client_id)
+            with self._lock:
+                if self._epoch != job_epoch or self._radio is None:
+                    return
+                self._last_activity_ts = time.monotonic()
             payload = {
                 "prompt": prompt,
                 "lyrics": "[Instrumental]" if instrumental else "",
@@ -406,6 +662,7 @@ class AceStepGenerator:
                         {
                             "type": "generate",
                             "status": "generating",
+                            "client_id": client_id,
                             "job_id": gen_id,
                             "epoch": job_epoch,
                             "track_num": track_num,
@@ -499,6 +756,7 @@ class AceStepGenerator:
                 {
                     "type": "generate",
                     "status": "ready",
+                    "client_id": client_id,
                     "job_id": gen_id,
                     "epoch": job_epoch,
                     "track_num": track_num,
@@ -521,6 +779,7 @@ class AceStepGenerator:
                 {
                     "type": "generate",
                     "status": "error",
+                    "client_id": client_id,
                     "job_id": gen_id,
                     "epoch": job_epoch,
                     "title": title,
@@ -531,6 +790,7 @@ class AceStepGenerator:
             with self._lock:
                 self._gpu_busy = False
                 self._active_job = None
+                self._last_activity_ts = time.monotonic()
 
     def get_audio_path(self, gen_id: str) -> tuple[str, str] | None:
         if not SAFE_ID_RE.match(gen_id or ""):

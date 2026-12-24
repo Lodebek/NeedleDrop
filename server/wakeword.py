@@ -213,7 +213,18 @@ class WakeWordListener:
         dev = self.get_device() if self.get_device else None
 
         def callback(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-            audio_q.put(indata[:, 0].copy())
+            chunk = indata[:, 0].copy()
+            try:
+                audio_q.put_nowait(chunk)
+            except queue.Full:
+                try:
+                    audio_q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    audio_q.put_nowait(chunk)
+                except queue.Full:
+                    pass
 
         try:
             stream = sd.InputStream(
@@ -280,7 +291,7 @@ class WakeWordListener:
                 # Full English vocabulary prevents forcing random dictation into wake phrases
                 rec = KaldiRecognizer(model, TARGET_SR)
                 rec.SetWords(True)
-                audio_q: queue.Queue[np.ndarray] = queue.Queue()
+                audio_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=40)
                 self._stream_released.clear()
                 stream, native_sr = self._open_stream(audio_q)
             except Exception as exc:  # noqa: BLE001
@@ -297,6 +308,8 @@ class WakeWordListener:
             # Rolling ring buffer of raw float32 16kHz chunks: (start_sec, end_sec, f32_chunk)
             ring: deque[tuple[float, float, np.ndarray]] = deque(maxlen=RING_MAX_CHUNKS)
             stream_sec: float = 0.0
+            quiet_chunks: int = 0
+            debug_wake = os.environ.get("NEEDLEDROP_WAKE_DEBUG") == "1"
 
             try:
                 while not self._stop_event.is_set():
@@ -328,13 +341,20 @@ class WakeWordListener:
 
                     # Gentle soft gain for quiet webcam mics (capped at 12x so room hiss stays low)
                     rms = float(np.sqrt(np.mean(np.square(f32))))
+                    if rms >= 0.0012:
+                        quiet_chunks = 0
+                    else:
+                        quiet_chunks += 1
+                        if quiet_chunks > 10:
+                            # Skip neural decoding during sustained silence (~2s trailing kept for endpointing)
+                            continue
                     gain = min(12.0, 0.08 / rms) if rms > 0.0015 else 4.0
                     boosted = np.clip(f32 * gain * 32768.0, -32768.0, 32767.0).astype(np.int16)
 
                     if rec.AcceptWaveform(boosted.tobytes()):
                         res = json.loads(rec.Result())
                         txt = (res.get("text") or "").strip()
-                        if txt:
+                        if txt and debug_wake:
                             words_dbg = [
                                 (w.get("word"), round(float(w.get("conf", 0.0)), 2))
                                 for w in (res.get("result") or [])[:8]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
 import time
@@ -25,7 +26,7 @@ class WasapiDuckMonitor:
         threshold: float = 0.008,
         trigger_polls: int = 2,
         resume_delay_sec: float = 2.5,
-        poll_interval: float = 0.25,
+        poll_interval: float = 0.35,
         on_change: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.threshold = threshold
@@ -40,7 +41,7 @@ class WasapiDuckMonitor:
         self.source: str | None = None
         self.peak: float = 0.0
         self.ignore_pids: set[int] = {os.getpid()}
-        self.ignore_names: set[str] = {"electron.exe", "ambiance.exe"}
+        self.ignore_names: set[str] = {"electron.exe", "ambiance.exe", "needledrop.exe"}
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -163,8 +164,12 @@ class WasapiDuckMonitor:
 
     def _run(self) -> None:
         comtypes.CoInitialize()
+        polls = 0
         try:
             while not self._stop_event.is_set():
+                polls += 1
+                if polls % 900 == 0:
+                    gc.collect()
                 emit_state: dict[str, Any] | None = None
                 try:
                     peak, source = self._sample_external_peak()

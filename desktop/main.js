@@ -23,6 +23,15 @@ const OPEN_KEYS_ON_BOOT =
 const CAPTURE_IDX = process.argv.indexOf("--capture-screenshots");
 const CAPTURE_DIR = CAPTURE_IDX >= 0 ? process.argv[CAPTURE_IDX + 1] : null;
 
+if (!CAPTURE_DIR) {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on("second-instance", () => bringToFront());
+  }
+}
+
 function makeTrayIcon() {
   const size = 16;
   const buf = Buffer.alloc(size * size * 4);

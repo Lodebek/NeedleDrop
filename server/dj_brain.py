@@ -33,9 +33,10 @@ GEN_RE = re.compile(
 )
 RIFF_RE = re.compile(
     r"\b(?:riff\s+(?:on\s+)?(?:this|that|it|the\s+current)(?:\s+(?:track|song|tune|vibe))?|"
-    r"riff\s+this|"
+    r"riff\s+(?:this|ai|music|me|it)|"
     r"(?:generate|make|create|build|compose|jam)\s+(?:me\s+)?(?:something|a\s+track|tracks|music|one)\s+"
-    r"(?:like\s+(?:this|what(?:'s|\s+is)\s+playing)|based\s+on\s+(?:this|what\s+we(?:'ve|\s+have)\s+been\s+listening\s+to)))\b",
+    r"(?:like\s+(?:this|what(?:'s|\s+is)\s+playing)|based\s+on\s+(?:this|what\s+we(?:'ve|\s+have)\s+been\s+listening\s+to)))\b|"
+    r"^\s*riff\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 AFTER_CURRENT_RE = re.compile(
@@ -45,6 +46,94 @@ AFTER_CURRENT_RE = re.compile(
 VOCALS_RE = re.compile(r"\b(?:vocals?|singing|lyrics?|sung|singer)\b", re.IGNORECASE)
 DURATION_SEC_RE = re.compile(r"\b(\d{2,3})\s*(?:sec|secs|second|seconds|s)\b", re.IGNORECASE)
 DURATION_MIN_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
+UNLOCK_ARTIST_RE = re.compile(
+    r"\b(?:unlock(?:\s+(?:the\s+|this\s+|current\s+)?artist|\s+.+)?|stop\s+locking|clear\s+(?:the\s+)?lock|free\s+drift)\b",
+    re.IGNORECASE,
+)
+LOCK_ARTIST_RE = re.compile(
+    r"\b(?:lock(?:\s+(?:on|to|in))?\s+(?:(?:this|the|current)\s+artist|.+)|"
+    r"stay\s+on\s+(?:this\s+artist|.+)|only\s+play\s+.+|keep\s+playing\s+.+)\b",
+    re.IGNORECASE,
+)
+FAST_MOOD_MAP = {
+    "gym": "gym",
+    "workout": "gym",
+    "work out": "gym",
+    "driving": "driving",
+    "drive": "driving",
+    "car": "driving",
+    "morning": "morning",
+    "focus": "focus",
+    "study": "focus",
+    "work": "focus",
+    "chill": "chill",
+    "relax": "chill",
+    "upbeat": "upbeat",
+    "party": "upbeat",
+    "happy": "upbeat",
+    "acoustic": "acoustic",
+    "late night": "late_night",
+    "latenight": "late_night",
+}
+FAST_CONTROL_MAP = {
+    "pause": "pause",
+    "stop the music": "pause",
+    "hold on": "pause",
+    "resume": "resume",
+    "unpause": "resume",
+    "play": "resume",
+    "skip": "skip",
+    "next": "skip",
+    "next song": "skip",
+    "next track": "skip",
+    "nope": "skip",
+    "star": "star",
+    "keep this": "star",
+    "save this": "star",
+}
+FAST_FREEFORM_PHRASES = {
+    "freeform", "free form", "random", "shuffle", "shuffle everything",
+    "clear mood", "no mood", "exit mood", "stop mood", "surprise me", "anything",
+}
+_COMPLEX_QUALIFIERS = {
+    "hit", "hits", "radio", "best", "like", "similar", "album", "live",
+    "acoustic", "studio", "version", "song", "called", "named", "except",
+    "without", "mix", "versus", "vs", "bridge", "segue", "to", "into",
+}
+_FILLER_WORDS = {
+    "hey", "dj", "needledrop", "please", "play", "put", "on", "give", "me",
+    "some", "more", "music", "by", "songs", "tracks", "stuff", "the", "a",
+    "of", "from", "band", "artist", "ok", "okay", "can", "you",
+}
+
+
+def _make_fast_plan(raw: str, intent: str, **overrides: Any) -> dict[str, Any]:
+    plan: dict[str, Any] = {
+        "engine": "fastpath",
+        "intent": intent,
+        "version_preference": "studio",
+        "artists": [],
+        "det_artists": [],
+        "related_artists": [],
+        "preferred_tracks": [],
+        "preferred_albums": [],
+        "bridge_from": None,
+        "bridge_to": None,
+        "year_min": None,
+        "year_max": None,
+        "sonic_descriptor": raw,
+        "gen_prompt": None,
+        "gen_title": None,
+        "instrumental": True,
+        "duration_sec": 90,
+        "explicit_duration": False,
+        "after_current": False,
+        "mood": None,
+        "explanation": "",
+        "raw": raw,
+    }
+    plan.update(overrides)
+    return plan
 
 SYSTEM_PROMPT = """You are a deeply knowledgeable musicologist and radio DJ translating a listener's natural speech into a structured JSON playback plan for their LOCAL music library or local AI music generator.
 
@@ -71,14 +160,16 @@ Always return ONLY a single valid JSON object with these exact keys:
 
 Rules:
 - Default version_preference to "studio" unless the listener explicitly asks for "live" or "acoustic".
+- Voice transcripts come from offline speech recognition and may contain minor phonetic mishearings of song titles or artists (e.g. "works tower" -> "Watchtower"). Silently correct obvious song/artist mishearings, using the local library track/artist hints when provided.
+- When the listener asks for a specific song title without naming an artist (e.g. "play All Along the Watchtower"), put the exact song title in preferred_tracks and the most iconic performer(s) in artists (preferring artists listed in the library track hints if provided). Never guess an unrelated artist.
 - If the listener asks to "riff on this track" or "generate something like what's playing", return intent "generate", after_current: true, artists: [], related_artists: [], gen_title: "Riff: <short title>", and write a rich 25-40 word COPYRIGHT-CLEAN acoustic/instrumentation/BPM/era/groove gen_prompt capturing the sonic essence of the currently playing track (WITHOUT copying copyrighted artist or song names!).
 - If the listener asks to "generate", "create", "make me some", "build me tracks", "compose", or "riff" music, return intent "generate", set artists to [], set related_artists to [], set instrumental to true unless vocals/singing/lyrics are explicitly requested, set duration_sec (default 90, clamped 30..240), and write a rich 20-35 word copyright-clean gen_prompt describing instruments, groove, mood, production texture, and BPM (WITHOUT echoing "generate me some" or copyrighted artist/song names).
 - Example of generate: "Generate me some coffee house jazz" -> intent: "generate", artists: [], related_artists: [], gen_title: "Coffee House Jazz", gen_prompt: "warm intimate acoustic coffee house jazz trio, upright walking bass, brushed snare drums, mellow Fender Rhodes electric piano chords, relaxed 92 BPM swing, cozy late afternoon ambiance", instrumental: true, duration_sec: 90.
 - If the listener says "stop generating", "end the AI", "stop the AI", or "back to my library", return intent "stop_generate", artists: [], related_artists: [].
 - If the user says "keep this" or "save this", return intent "star". If the user says "trash this" or "delete this", return intent "skip".
 - If the user asks for an artist's "radio hits", "90s stuff", or "what I would have heard on the radio", put their BIGGEST radio singles in preferred_tracks and set year_min/year_max to that era!
-- Example: "Play me some Cake, the Cake I would have heard on the radio in the 1990s" ->
-  artists: ["Cake"], preferred_tracks: ["The Distance", "Never There", "Sheep Go to Heaven", "I Will Survive", "Short Skirt/Long Jacket", "Italian Leather Sofa", "Frank Sinatra"], preferred_albums: ["Fashion Nugget", "Prolonging the Magic"], year_min: 1994, year_max: 2001, related_artists: ["Beck", "Soul Coughing", "Everclear", "Weezer", "Sublime", "Third Eye Blind", "Beastie Boys", "Gorillaz"].
+- If the user asks for an artist's "radio hits" or a specific decade, put that artist in artists, their biggest singles in preferred_tracks, their defining albums in preferred_albums, related artists from that same scene in related_artists, and set year_min/year_max to that era.
+- For a genre/mood request with NO specific artist (e.g., "play coffee house jazz"), return artists: [], preferred_tracks: [], preferred_albums: [], year_min: null, year_max: null, related_artists matching THAT genre, and a rich 12-20 word sonic_descriptor. Never copy artist, track, or album names from prompt examples into unrelated requests.
 - CRITICAL: If the listener's words are NOT about music, artists, genres, moods, or playback control (for example, dictating code/emails/notes to another app, talking about devices/windows/apps, or talking to someone else in the room), return intent "ignore" with a short explanation and do NOT play music!
 - Example of ignore: "Determine which device and the whole sequence is the one that starts." -> intent: "ignore", artists: [], preferred_tracks: [], explanation: "Ignored non-music speech."
 - Example of ignore: "Resumed, starting a new one, like it's now doing again. I did not say the magic words." -> intent: "ignore", artists: [], preferred_tracks: [], explanation: "Ignored non-music speech."
@@ -125,7 +216,13 @@ def detect_library_artists(text: str, known_artists: list[str]) -> list[str]:
             cap_hit = bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(artist)}(?![A-Za-z0-9])", text))
             cue_hit = bool(
                 re.search(
-                    rf"\b(?:some|play|put on|by|like|heard|more|bridge|from|to|artist|band)\s+(?:the\s+)?{re.escape(alow)}(?![a-z0-9])",
+                    rf"\b(?:some|play|put on|by|like|heard|more|bridge|from|to|artist|band)\s+"
+                    rf"(?:(?:the|classic|old|early|late|good|great|studio|live|acoustic|19[4-9]0s|20[0-2]0s|['’]?(?:40|50|60|70|80|90)s)\s+){{0,2}}"
+                    rf"{re.escape(alow)}(?![a-z0-9])",
+                    low,
+                )
+                or re.search(
+                    rf"(?<![a-z0-9]){re.escape(alow)}\s+(?:radio|hits|songs|tracks|albums?|music|band)\b",
                     low,
                 )
             )
@@ -195,8 +292,8 @@ def _call_ollama(user_msg: str) -> tuple[dict[str, Any] | None, str]:
             ],
             "format": "json",
             "stream": False,
-            "keep_alive": "30m",
-            "options": {"temperature": 0.2, "num_predict": 260, "num_ctx": 2048},
+            "keep_alive": "5m",
+            "options": {"temperature": 0.2, "num_predict": 450, "num_ctx": 2048},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -255,7 +352,10 @@ def _recover_unique_last_token_artists(text: str, known_artists: list[str]) -> l
         "study", "work", "sleep", "rain", "wind", "fire", "water", "light", "dark",
         "dream", "dreams", "world", "heart", "mind", "sound", "sounds", "voice",
         "generate", "make", "create", "build", "compose", "riff", "write", "keep",
-        "save", "trash", "delete",
+        "save", "trash", "delete", "mood", "vibe", "mode", "playlist", "mix",
+        "workout", "driving", "drive", "upbeat", "party", "happy", "relax",
+        "study", "late", "lock", "unlock", "clear", "switch", "playing",
+        "freeform", "random", "shuffle", "surprise",
     }
     candidates = tokens - skip
     if not candidates:
@@ -278,6 +378,7 @@ def interpret_request(
     known_artists: list[str],
     now_playing: dict[str, Any] | None = None,
     alt_text: str | None = None,
+    title_hints: list[str] | None = None,
 ) -> dict[str, Any]:
     """Turn conversational text/voice dictation into a structured DJ playback plan."""
     raw = (text or "").strip()
@@ -299,6 +400,96 @@ def interpret_request(
             det_artists = _recover_unique_last_token_artists(combined, known_artists)
     det_ymin, det_ymax = detect_decades(combined)
 
+    # Deterministic fast-paths (< 2 ms, skip Ollama completely)
+    norm_cmd = re.sub(r"[^a-z0-9\s]", " ", raw.lower())
+    norm_cmd = re.sub(r"\s+", " ", norm_cmd).strip()
+    stripped_cmd = re.sub(r"^(?:hey\s+(?:dj|needledrop)|ok\s+dj|okay\s+dj)\s+", "", norm_cmd).strip()
+
+    if is_stop_gen:
+        return _make_fast_plan(
+            raw,
+            "stop_generate",
+            explanation="Stopped AI Radio — switching back to your local library.",
+        )
+
+    if UNLOCK_ARTIST_RE.search(combined):
+        return _make_fast_plan(
+            raw,
+            "unlock_artist",
+            explanation="Artist lock cleared — drifting freely again.",
+        )
+
+    if not is_gen_req and LOCK_ARTIST_RE.search(combined):
+        target_artist: str | None = None
+        if det_artists:
+            target_artist = det_artists[0]
+        elif now_playing and not now_playing.get("is_generated") and now_playing.get("artist"):
+            target_artist = str(now_playing.get("artist")).strip() or None
+        if target_artist:
+            return _make_fast_plan(
+                raw,
+                "lock_artist",
+                artists=[target_artist],
+                det_artists=det_artists or [target_artist],
+                explanation=f"Locked strictly to {target_artist}.",
+            )
+
+    if not det_artists and not title_hints and stripped_cmd in FAST_CONTROL_MAP:
+        act = FAST_CONTROL_MAP[stripped_cmd]
+        return _make_fast_plan(raw, act, explanation=f"Heard '{raw}' → {act}.")
+
+    if not is_gen_req and not det_artists and not title_hints:
+        ff_stripped = re.sub(
+            r"\b(?:play|some|music|mode|switch|to|back|go|me|a|the|please|put|on)\b",
+            " ",
+            stripped_cmd,
+        )
+        ff_stripped = re.sub(r"\s+", " ", ff_stripped).strip()
+        if ff_stripped in FAST_FREEFORM_PHRASES:
+            return _make_fast_plan(
+                raw,
+                "freeform",
+                explanation="Switching to Freeform drift across your whole library.",
+            )
+        mood_stripped = re.sub(
+            r"\b(?:play|put|on|give|me|some|mood|music|vibe|mix|playlist|mode|the|a|for|into|to|switch|go)\b",
+            " ",
+            stripped_cmd,
+        )
+        mood_stripped = re.sub(r"\s+", " ", mood_stripped).strip()
+        if mood_stripped in FAST_MOOD_MAP:
+            mkey = FAST_MOOD_MAP[mood_stripped]
+            nice_mood = mkey.replace("_", " ").title()
+            return _make_fast_plan(
+                raw,
+                "mood",
+                mood=mkey,
+                explanation=f"Playing {nice_mood} mood.",
+            )
+
+    if not is_gen_req and det_artists and not title_hints:
+        leftover_text = norm_cmd
+        # Reject bridge/segue or complex qualifiers so they still go through Ollama
+        cmd_words = set(leftover_text.split())
+        if not (cmd_words & _COMPLEX_QUALIFIERS):
+            for da in det_artists:
+                da_norm = re.sub(r"[^a-z0-9\s]", " ", da.lower())
+                da_norm = re.sub(r"\s+", " ", da_norm).strip()
+                if da_norm:
+                    leftover_text = re.sub(rf"(?<![a-z0-9]){re.escape(da_norm)}(?![a-z0-9])", " ", leftover_text)
+            leftover_text = DECADE_RE.sub(" ", leftover_text)
+            leftover_tokens = [w for w in leftover_text.split() if w and w not in _FILLER_WORDS]
+            if not leftover_tokens:
+                return _make_fast_plan(
+                    raw,
+                    "play",
+                    artists=det_artists,
+                    det_artists=det_artists,
+                    year_min=det_ymin,
+                    year_max=det_ymax,
+                    explanation=f"Playing {', '.join(det_artists)}.",
+                )
+
     np_desc = ""
     if now_playing and now_playing.get("title"):
         np_extra = ", ".join(
@@ -314,8 +505,9 @@ def interpret_request(
 
     alt_desc = f"\nAlternate speech transcript (Vosk): \"{alt}\"" if alt else ""
     hint_desc = f"\nMatching artists found in user's local library: {', '.join(det_artists)}" if det_artists else ""
+    title_desc = f"\nMatching tracks found in user's local library: {'; '.join(title_hints)}" if title_hints else ""
     era_desc = f"\nDecade hint detected: {det_ymin}-{det_ymax}" if det_ymin else ""
-    user_msg = f"Listener said: \"{raw}\"{alt_desc}{hint_desc}{era_desc}{np_desc}"
+    user_msg = f"Listener said: \"{raw}\"{alt_desc}{hint_desc}{title_desc}{era_desc}{np_desc}"
 
     engine = "heuristic"
     parsed = _call_openrouter(user_msg)
@@ -438,6 +630,8 @@ def interpret_request(
                     for needle in (np_artist, np_title):
                         if len(needle) >= 3:
                             gen_prompt = re.sub(rf"\b{re.escape(needle)}(?:'s|’s)?\b", "", gen_prompt, flags=re.IGNORECASE)
+                    gen_prompt = re.sub(r"\s*(?:of|by|like|from)\s*['\"‘’“”]\s*['\"‘’“”]", "", gen_prompt, flags=re.IGNORECASE)
+                    gen_prompt = re.sub(r"['\"‘’“”]\s*['\"‘’“”]", "", gen_prompt)
                     gen_prompt = re.sub(r"\s{2,}", " ", gen_prompt).replace(" ,", ",").strip(" ,.")
         # Never pass literal "riff on this track" to ACE-Step if LLM fell back to heuristic
         if not gen_prompt or (is_riff_req and gen_prompt.lower().strip(" .!") in {"riff on this track", "riff this", "on this track", "this track", raw.lower().strip(" .!")}):
@@ -507,6 +701,7 @@ def interpret_request(
         "intent": intent,
         "version_preference": version_pref,
         "artists": artists,
+        "det_artists": det_artists,
         "related_artists": [] if intent in {"generate", "stop_generate"} else _str_list(parsed.get("related_artists")),
         "preferred_tracks": preferred_tracks,
         "preferred_albums": _str_list(parsed.get("preferred_albums")),
@@ -521,6 +716,7 @@ def interpret_request(
         "duration_sec": duration_sec,
         "explicit_duration": explicit_duration,
         "after_current": after_current,
+        "mood": None,
         "explanation": explanation,
         "raw": raw,
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import queue
@@ -21,12 +22,8 @@ try:
 except Exception:  # noqa: BLE001
     SD_AVAILABLE = False
 
-try:
-    from faster_whisper import WhisperModel
-
-    WHISPER_AVAILABLE = True
-except Exception:  # noqa: BLE001
-    WHISPER_AVAILABLE = False
+# Avoid importing faster_whisper/ctranslate2 at module import time (~2.3 GB commit on Windows).
+WHISPER_AVAILABLE = importlib.util.find_spec("faster_whisper") is not None
 
 TARGET_SR = 16000
 INITIAL_PROMPT = (
@@ -45,11 +42,13 @@ class LocalVoiceListener:
         config_path: str = "data/voice.json",
         model_name: str = "small.en",
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        ml_worker: Any = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.config_path = Path(config_path)
         self.model_name = model_name
         self.on_event = on_event
+        self.ml_worker = ml_worker
 
         self._lock = threading.Lock()
         self._model: Any = None
@@ -94,10 +93,13 @@ class LocalVoiceListener:
                 raise RuntimeError("faster-whisper not installed")
             self._model_loading = True
         try:
+            from faster_whisper import WhisperModel
+
             model = WhisperModel(
                 self.model_name,
                 device="cpu",
                 compute_type="int8",
+                cpu_threads=2,
                 download_root=self.cache_dir,
                 local_files_only=True,
             )
@@ -164,13 +166,18 @@ class LocalVoiceListener:
         return self.list_devices()
 
     def get_state(self) -> dict[str, Any]:
+        loaded = (
+            bool(self.ml_worker.get_state().get("whisper_loaded"))
+            if self.ml_worker is not None
+            else (self._model is not None)
+        )
         with self._lock:
             return {
                 "available": SD_AVAILABLE and WHISPER_AVAILABLE,
                 "sounddevice": SD_AVAILABLE,
                 "whisper": WHISPER_AVAILABLE,
                 "model": self.model_name,
-                "model_loaded": self._model is not None,
+                "model_loaded": loaded,
                 "model_error": self._model_error,
                 "status": self.status,
                 "device_index": self.selected_device,
@@ -234,18 +241,26 @@ class LocalVoiceListener:
         self._emit({"status": "transcribing"})
 
         try:
-            model = self._ensure_model()
-            segments, _info = model.transcribe(
-                wav_norm,
-                language="en",
-                beam_size=2,
-                vad_filter=False,
-                no_speech_threshold=0.8,
-                condition_on_previous_text=False,
-                initial_prompt=INITIAL_PROMPT,
-            )
-            seg_texts = [seg.text.strip() for seg in segments if seg.text.strip()]
-            text = " ".join(seg_texts).strip()
+            if self.ml_worker is not None:
+                text = self.ml_worker.transcribe(
+                    wav_norm,
+                    model_name=self.model_name,
+                    cache_dir=self.cache_dir,
+                    initial_prompt=INITIAL_PROMPT,
+                ).strip()
+            else:
+                model = self._ensure_model()
+                segments, _info = model.transcribe(
+                    wav_norm,
+                    language="en",
+                    beam_size=2,
+                    vad_filter=False,
+                    no_speech_threshold=0.8,
+                    condition_on_previous_text=False,
+                    initial_prompt=INITIAL_PROMPT,
+                )
+                seg_texts = [seg.text.strip() for seg in segments if seg.text.strip()]
+                text = " ".join(seg_texts).strip()
             if not any(ch.isalnum() for ch in text):
                 text = ""
         except Exception as exc:  # noqa: BLE001
@@ -394,18 +409,26 @@ class LocalVoiceListener:
         self._emit({"status": "transcribing"})
 
         try:
-            model = self._ensure_model()
-            segments, _info = model.transcribe(
-                wav,
-                language="en",
-                beam_size=2,
-                vad_filter=False,
-                no_speech_threshold=0.8,
-                condition_on_previous_text=False,
-                initial_prompt=INITIAL_PROMPT,
-            )
-            seg_texts = [seg.text.strip() for seg in segments if seg.text.strip()]
-            text = " ".join(seg_texts).strip()
+            if self.ml_worker is not None:
+                text = self.ml_worker.transcribe(
+                    wav,
+                    model_name=self.model_name,
+                    cache_dir=self.cache_dir,
+                    initial_prompt=INITIAL_PROMPT,
+                ).strip()
+            else:
+                model = self._ensure_model()
+                segments, _info = model.transcribe(
+                    wav,
+                    language="en",
+                    beam_size=2,
+                    vad_filter=False,
+                    no_speech_threshold=0.8,
+                    condition_on_previous_text=False,
+                    initial_prompt=INITIAL_PROMPT,
+                )
+                seg_texts = [seg.text.strip() for seg in segments if seg.text.strip()]
+                text = " ".join(seg_texts).strip()
             if not any(ch.isalnum() for ch in text):
                 text = ""
         except Exception as exc:  # noqa: BLE001

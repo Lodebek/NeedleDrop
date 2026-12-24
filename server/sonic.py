@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -20,13 +21,149 @@ from server.dj_brain import interpret_request
 
 EXT_RANK = {".flac": 3, ".wav": 2, ".alac": 2, ".aiff": 2, ".wv": 2, ".ape": 2, ".mp3": 1, ".m4a": 1, ".ogg": 1, ".opus": 1}
 
+MOOD_PROFILES: dict[str, dict[str, Any]] = {
+    "gym": {
+        "label": "Gym",
+        "caption": "high-energy workout anthem 130-150 BPM, heavy punchy drums, distorted electric guitar riffs, driving aggressive bass, loud pumping intensity",
+        "seed_artists": (
+            "AC/DC", "Metallica", "Rage Against the Machine", "Nirvana", "Beastie Boys",
+            "Black Sabbath", "Van Halen", "Soundgarden", "Nine Inch Nails", "Ramones",
+            "Public Enemy", "Red Hot Chili Peppers", "The Prodigy", "Audioslave",
+            "The White Stripes", "The Clash", "Pearl Jam", "Led Zeppelin", "Aerosmith", "ZZ Top",
+        ),
+        "boost_genres": ("hard rock", "metal", "punk", "hip-hop", "hip hop", "rap", "grunge", "alt. rock", "alternative", "post-grunge", "electronic", "industrial", "dance"),
+        "penalize_genres": ("classical", "classique", "ambient", "new age", "lounge", "jazz", "folk", "country", "soul", "r&b", "pop", "blues", "spoken", "comedy", "soundtrack", "easy listening"),
+    },
+    "driving": {
+        "label": "Driving",
+        "caption": "energetic mid-to-uptempo driving rock groove 110-128 BPM, punchy drums, steady electric bass, soaring guitars, open road momentum",
+        "seed_artists": (
+            "Tom Petty", "Fleetwood Mac", "Creedence Clearwater Revival", "The Rolling Stones",
+            "Bruce Springsteen", "Dire Straits", "Eagles", "ZZ Top", "The Doors",
+            "Led Zeppelin", "Jimi Hendrix", "Queen", "U2", "R.E.M.", "Talking Heads",
+            "Steely Dan", "The Cars",
+        ),
+        "boost_genres": ("rock", "blues/rock", "hard rock", "indierock", "alt. rock", "progressive rock", "countryrock"),
+        "penalize_genres": ("classical", "classique", "ambient", "lounge", "new age", "spoken", "comedy", "soundtrack"),
+    },
+    "morning": {
+        "label": "Morning",
+        "caption": "bright uplifting morning groove 105-122 BPM, major-key melody, crisp acoustic guitar, warm soul vocals, optimistic momentum",
+        "seed_artists": (
+            "Jack Johnson", "The Beatles", "Simon & Garfunkel", "Cat Stevens", "Van Morrison",
+            "Stevie Wonder", "Marvin Gaye", "Bill Withers", "Bob Marley", "Paul Simon",
+            "Fleetwood Mac", "Norah Jones", "Vampire Weekend", "James Taylor",
+        ),
+        "boost_genres": ("soul", "funk/soul", "reggae", "folk/country", "pop", "jazz/pop", "indierock"),
+        "penalize_genres": ("metal", "hard rock", "punk", "grunge", "hardcore", "alt. rock", "hip-hop", "rap", "industrial", "classical", "classique"),
+    },
+    "focus": {
+        "label": "Focus",
+        "caption": "steady instrumental groove 75-110 BPM, minimal or zero vocals, smooth warm production, gentle rhythmic pulse, deep concentration",
+        "seed_artists": (
+            "Miles Davis", "Bill Evans", "Dave Brubeck", "John Coltrane", "Thelonious Monk",
+            "Brian Eno", "Aphex Twin", "Boards of Canada", "Tycho", "Khruangbin",
+            "Isao Tomita", "Hans Zimmer", "Philip Glass", "Vangelis",
+        ),
+        "boost_genres": ("jazz", "jazz lounge", "ambient", "electronic", "classique", "classical", "soundtrack", "abstract", "instrumental", "lounge"),
+        "penalize_genres": ("metal", "hard rock", "punk", "hip-hop", "rap", "pop", "country", "grunge", "alt. rock"),
+    },
+    "chill": {
+        "label": "Chill",
+        "caption": "warm relaxed mellow groove 70-95 BPM, soft brushed drums, lush electric piano, gentle acoustic guitar, calm effortless vibe",
+        "seed_artists": (
+            "Jack Johnson", "Norah Jones", "Massive Attack", "Zero 7", "Air", "Portishead",
+            "Bill Evans", "Chet Baker", "Nick Drake", "Bon Iver", "Sade", "Khruangbin",
+            "Mazzy Star", "Tracy Chapman", "Bob Marley", "Thievery Corporation",
+        ),
+        "boost_genres": ("lounge", "jazz lounge", "jazz", "reggae", "folk", "soul", "ambient", "abstract", "blues/folk"),
+        "penalize_genres": ("metal", "hard rock", "punk", "grunge", "alt. rock", "hip-hop", "rap", "hardcore"),
+    },
+    "upbeat": {
+        "label": "Upbeat",
+        "caption": "bright joyful upbeat rhythm 115-128 BPM, tight funky bassline, crisp snare drums, brass hooks, feel-good sunny dance energy",
+        "seed_artists": (
+            "Stevie Wonder", "Prince", "Earth, Wind & Fire", "Parliament", "Funkadelic",
+            "James Brown", "Talking Heads", "Daft Punk", "OutKast", "Sly & The Family Stone",
+            "Michael Jackson", "Bee Gees", "Chic", "Curtis Mayfield", "Gorillaz",
+        ),
+        "boost_genres": ("funk/soul", "soul, funk", "disco", "dance", "pop", "r&b", "reggae", "electronic"),
+        "penalize_genres": ("metal", "classical", "classique", "ambient", "folk/country", "country", "grunge"),
+    },
+    "acoustic": {
+        "label": "Acoustic",
+        "caption": "intimate warm acoustic guitar, natural wooden tone, organic light percussion, close expressive vocals, stripped back room recording",
+        "seed_artists": (
+            "Nick Drake", "Cat Stevens", "Simon & Garfunkel", "Bob Dylan", "Joni Mitchell",
+            "Neil Young", "Tracy Chapman", "Jack Johnson", "Elliott Smith", "James Taylor",
+            "Leonard Cohen", "Johnny Cash", "Willie Nelson", "John Prine",
+        ),
+        "boost_genres": ("folk", "folk/country", "acoustic", "country", "blues/folk", "singer"),
+        "penalize_genres": ("electronic", "hip-hop", "rap", "metal", "hard rock", "punk", "dance", "techno"),
+    },
+    "late_night": {
+        "label": "Late Night",
+        "caption": "moody nocturnal atmospheric groove 75-100 BPM, deep bass, reverb-soaked guitar, smoky sax or trumpet, slow hypnotic pulse",
+        "seed_artists": (
+            "Miles Davis", "Chet Baker", "Massive Attack", "Portishead", "Tom Waits",
+            "Leonard Cohen", "Sade", "Pink Floyd", "Radiohead", "Morphine",
+            "Nina Simone", "Billie Holiday", "Mazzy Star", "Air", "Zero 7",
+        ),
+        "boost_genres": ("jazz", "jazz lounge", "lounge", "blues", "abstract", "soul", "r&b", "ambient", "electronic"),
+        "penalize_genres": ("punk", "hard rock", "metal", "country", "pop", "comedy", "ska"),
+    },
+}
+
 BRIDGE_RE = re.compile(r"^\s*(?:hey\s+dj[,\s]+)?(?:bridge|path|segue|from)\s+(.+?)\s+(?:to|into|->)\s+(.+?)\s*$", re.IGNORECASE)
 PREFIX_RE = re.compile(
-    r"^\s*(?:hey\s+dj[,\s]*|ok\s+dj[,\s]*|dj[,\s]+)?(?:please\s+)?"
+    r"^\s*(?:hey\s+(?:dj|needledrop)[,\s]*|ok\s+dj[,\s]*|a\s+dj[,\s]*|dj[,\s]+)?(?:please\s+)?"
     r"(?:play\s+me\s+|play\s+|put\s+on\s+|give\s+me\s+|how\s+about\s+|i\s+want\s+|switch\s+to\s+|queue\s+|try\s+|spin\s+)*"
     r"(?:some\s+|something\s+like\s+|something\s+in\s+the\s+vein\s+of\s+|something\s+|music\s+like\s+|tracks?\s+like\s+|vibe\s+like\s+|like\s+|a\s+little\s+)*",
     re.IGNORECASE,
 )
+
+GENERIC_VIBE_WORDS = {
+    "jazz", "rock", "blues", "folk", "funk", "soul", "pop", "metal", "country",
+    "classical", "ambient", "chill", "lofi", "lo-fi", "electronic", "techno",
+    "house", "disco", "indie", "punk", "reggae", "hip", "hop", "rap", "synth",
+    "acoustic", "instrumental", "music", "songs", "tracks", "hits", "radio",
+    "vibe", "vibes", "mix", "playlist", "stuff",
+}
+
+PRE_HINT_SKIP_WORDS = {"jazz", "blues", "ambient", "vibe", "radio", "hits", "music", "playlist", "mix"}
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def _strip_parens(s: str) -> str:
+    return re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", s or "").strip()
+
+
+def _strip_the(s: str) -> str:
+    low = (s or "").strip().lower()
+    return low[4:].strip() if low.startswith("the ") else low
+
+
+def _title_grounded_in_speech(title: str, utterances: list[str]) -> bool:
+    tn = _norm_text(_strip_parens(title))
+    if len(tn) < 3:
+        return False
+    t_words = [w for w in tn.split() if len(w) >= 3 and w not in {"the", "and", "for", "with"}]
+    for utt in utterances:
+        un = _norm_text(utt)
+        if not un:
+            continue
+        if tn in un or un in tn:
+            return True
+        if len(tn) >= 6 and difflib.SequenceMatcher(None, tn, un).ratio() >= 0.62:
+            return True
+        if t_words:
+            u_words = set(un.split())
+            if sum(1 for w in t_words if w in u_words) / len(t_words) >= 0.5:
+                return True
+    return False
 
 
 def _now_iso() -> str:
@@ -141,11 +278,15 @@ class SonicEngine:
         hf_cache: str = "data/hf_cache",
         model_id: str = DEFAULT_CLAP_MODEL,
         progress_path: str = "data/embed_progress.json",
+        state_path: str = "data/session_state.json",
+        ml_worker: Any = None,
     ) -> None:
         self.db_path = db_path
         self.hf_cache = hf_cache
         self.model_id = model_id
         self.progress_path = Path(progress_path)
+        self.state_path = Path(state_path)
+        self.ml_worker = ml_worker
 
         self._lock = threading.RLock()
         self._clap_processor: Any = None
@@ -156,13 +297,19 @@ class SonicEngine:
         self.id_to_idx: dict[int, int] = {}
         self.canonical_mask: np.ndarray = np.zeros((0,), dtype=bool)
         self.known_artists: list[str] = []
+        self.title_index: list[tuple[int, str, str, set[str]]] = []
+        self.artist_counts: dict[str, int] = {}
         self.loaded_count: int = 0
         self.total_tracks: int = 0
 
         self.session_id: str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         self.session_vec: np.ndarray | None = None
         self.session_label: str | None = None
+        self.session_context: str = "freeform"
+        self.active_mood: str | None = None
+        self.locked_artist: str | None = None
         self.vibe_mode: str = "drift"  # "drift" | "lock" | "explore"
+        self.vibe_memory: dict[str, np.ndarray] = {}
         self.recent_ids: deque[int] = deque(maxlen=120)
         self.recent_artists: deque[str] = deque(maxlen=4)
         self.banned_ids: set[int] = set()
@@ -170,6 +317,86 @@ class SonicEngine:
 
         self._load_banned()
         self.reload_if_grown(force=True)
+        self._load_state()
+
+    def _remember_context_vec_locked(self, ctx_key: str, vec: np.ndarray | None) -> None:
+        if not ctx_key or vec is None:
+            return
+        nv = _norm(vec.astype(np.float32))
+        if ctx_key in self.vibe_memory:
+            self.vibe_memory.pop(ctx_key, None)
+        self.vibe_memory[ctx_key] = nv
+        while len(self.vibe_memory) > 32:
+            oldest_key = next(iter(self.vibe_memory))
+            self.vibe_memory.pop(oldest_key, None)
+
+    def _blend_with_memory_locked(self, ctx_key: str, base_vec: np.ndarray) -> tuple[np.ndarray, bool]:
+        mem = self.vibe_memory.get(ctx_key)
+        if mem is None or mem.shape != base_vec.shape:
+            return _norm(base_vec), False
+        return _norm(0.70 * mem + 0.30 * base_vec), True
+
+    def _load_state(self) -> None:
+        if not self.state_path.is_file():
+            return
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            with self._lock:
+                sv = data.get("session_vec")
+                if isinstance(sv, list) and len(sv) == 512:
+                    self.session_vec = _norm(np.asarray(sv, dtype=np.float32))
+                if isinstance(data.get("session_label"), str) or data.get("session_label") is None:
+                    self.session_label = data.get("session_label")
+                if isinstance(data.get("session_context"), str) and data.get("session_context"):
+                    self.session_context = data["session_context"]
+                la = data.get("locked_artist")
+                self.locked_artist = la if isinstance(la, str) and la.strip() else None
+                vm = str(data.get("vibe_mode") or "drift").lower()
+                if vm in {"drift", "lock", "explore"}:
+                    self.vibe_mode = vm
+                am = data.get("active_mood")
+                self.active_mood = am if isinstance(am, str) and am.strip() else None
+                rids = data.get("recent_ids")
+                if isinstance(rids, list):
+                    self.recent_ids = deque((int(x) for x in rids[-120:] if x is not None), maxlen=120)
+                rarts = data.get("recent_artists")
+                if isinstance(rarts, list):
+                    self.recent_artists = deque((str(x) for x in rarts[-4:] if x), maxlen=4)
+                mem_raw = data.get("vibe_memory")
+                if isinstance(mem_raw, dict):
+                    restored: dict[str, np.ndarray] = {}
+                    for k, v in list(mem_raw.items())[-32:]:
+                        if isinstance(k, str) and isinstance(v, list) and len(v) == 512:
+                            restored[k] = _norm(np.asarray(v, dtype=np.float32))
+                    self.vibe_memory = restored
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_state(self) -> None:
+        try:
+            with self._lock:
+                payload = {
+                    "session_vec": [round(float(x), 5) for x in self.session_vec.tolist()] if self.session_vec is not None else None,
+                    "session_label": self.session_label,
+                    "session_context": self.session_context,
+                    "locked_artist": self.locked_artist,
+                    "vibe_mode": self.vibe_mode,
+                    "active_mood": self.active_mood,
+                    "recent_ids": list(self.recent_ids),
+                    "recent_artists": list(self.recent_artists),
+                    "vibe_memory": {
+                        k: [round(float(x), 5) for x in v.tolist()]
+                        for k, v in self.vibe_memory.items()
+                    },
+                }
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _load_banned(self) -> None:
         conn = connect_db(self.db_path)
@@ -207,6 +434,8 @@ class SonicEngine:
                 self.mat = np.zeros((0, 512), dtype=np.float32)
                 self.id_to_idx = {}
                 self.canonical_mask = np.zeros((0,), dtype=bool)
+                self.title_index = []
+                self.artist_counts = {}
                 self.loaded_count = 0
             return True
 
@@ -247,10 +476,21 @@ class SonicEngine:
 
         mat = np.vstack(vecs).astype(np.float32, copy=False)
         artist_set: dict[str, str] = {}
-        for item in meta:
+        artist_counts: dict[str, int] = {}
+        title_index: list[tuple[int, str, str, set[str]]] = []
+        for idx, item in enumerate(meta):
             a = item["artist"]
             if a and a != "(Unknown Artist)":
                 artist_set.setdefault(a.lower(), a)
+            if mask[idx]:
+                if a and a != "(Unknown Artist)":
+                    alow = a.lower()
+                    artist_counts[alow] = artist_counts.get(alow, 0) + 1
+                full_norm = _norm_text(item["title"])
+                core_norm = _norm_text(_strip_parens(item["title"]))
+                if full_norm or core_norm:
+                    cn = core_norm or full_norm
+                    title_index.append((idx, full_norm, cn, set(cn.split())))
         known_artists = sorted(artist_set.values(), key=lambda s: -len(s))
 
         with self._lock:
@@ -259,6 +499,8 @@ class SonicEngine:
             self.id_to_idx = id_to_idx
             self.canonical_mask = mask
             self.known_artists = known_artists
+            self.title_index = title_index
+            self.artist_counts = artist_counts
             self.loaded_count = len(meta)
         return True
 
@@ -280,6 +522,12 @@ class SonicEngine:
         return self._clap_processor, self._clap_model
 
     def encode_text(self, text: str) -> np.ndarray:
+        if self.ml_worker is not None:
+            return self.ml_worker.encode_clap_text(
+                text,
+                model_id=self.model_id,
+                cache_dir=self.hf_cache,
+            )
         import torch
 
         processor, model = self._ensure_clap_cpu()
@@ -303,6 +551,7 @@ class SonicEngine:
                 "unique_canonical": int(self.canonical_mask.sum()),
                 "banned_count": len(self.banned_ids),
                 "vibe_mode": self.vibe_mode,
+                "locked_artist": self.locked_artist,
                 "session_active": self.session_vec is not None,
                 "session_label": self.session_label,
                 "embed_progress": progress,
@@ -314,7 +563,9 @@ class SonicEngine:
             raise ValueError("mode must be one of: drift, lock, explore")
         with self._lock:
             self.vibe_mode = m
-            return self.vibe_mode
+            out = self.vibe_mode
+        self._save_state()
+        return out
 
     def _format_track(self, idx: int, score: float | None = None, reason: str = "") -> dict[str, Any]:
         item = dict(self.meta[idx])
@@ -416,17 +667,126 @@ class SonicEngine:
         targets = [a.strip().lower() for a in artist_names if a.strip()]
         if not targets:
             return []
+        target_cores = [_strip_the(t) for t in targets]
         exact: list[int] = []
         partial: list[int] = []
         for idx, item in enumerate(self.meta):
             if not self.canonical_mask[idx] or item["id"] in self.banned_ids:
                 continue
             alow = item["artist"].lower()
-            if any(alow == t for t in targets):
+            a_core = _strip_the(alow)
+            if any(alow == t or a_core == tc for t, tc in zip(targets, target_cores)):
                 exact.append(idx)
-            elif any(t in alow for t in targets if len(t) >= 4):
+            elif any(
+                (len(tc) >= 4 and tc in a_core) or (len(a_core) >= 5 and a_core in tc)
+                for tc in target_cores
+            ):
                 partial.append(idx)
         return exact if exact else partial
+
+    def _artist_matches_preferred(self, artist: str, preferred_artists: list[str] | None) -> bool:
+        if not preferred_artists:
+            return False
+        alow = (artist or "").strip().lower()
+        a_core = _strip_the(alow)
+        for p in preferred_artists:
+            plow = (p or "").strip().lower()
+            if not plow:
+                continue
+            p_core = _strip_the(plow)
+            if alow == plow or a_core == p_core:
+                return True
+            if (len(p_core) >= 4 and p_core in a_core) or (len(a_core) >= 5 and a_core in p_core):
+                return True
+        return False
+
+    def _find_title_matches(
+        self,
+        queries: list[str],
+        version_preference: str = "studio",
+        preferred_artists: list[str] | None = None,
+        allow_fuzzy: bool = True,
+        from_preferred_tracks: bool = False,
+    ) -> list[tuple[float, int]]:
+        """Find exact and fuzzy canonical song-title matches ranked by artist, version, prominence, and quality."""
+        if not queries:
+            return []
+        with self._lock:
+            title_index = list(self.title_index)
+            meta = self.meta
+            banned = self.banned_ids
+            artist_counts = self.artist_counts
+
+        variants: list[str] = []
+        seen_q: set[str] = set()
+        for raw_q in queries:
+            qn = _norm_text(raw_q)
+            if len(qn) < 3:
+                continue
+            words = qn.split()
+            if words and all(w in GENERIC_VIBE_WORDS for w in words):
+                continue
+            if qn not in seen_q:
+                seen_q.add(qn)
+                variants.append(qn)
+            if " by " in qn:
+                head = qn.split(" by ", 1)[0].strip()
+                if len(head) >= 3 and head not in seen_q:
+                    h_words = head.split()
+                    if h_words and not all(w in GENERIC_VIBE_WORDS for w in h_words):
+                        seen_q.add(head)
+                        variants.append(head)
+
+        if not variants:
+            return []
+
+        best_by_idx: dict[int, float] = {}
+        for qn in variants:
+            q_words = set(qn.split())
+            q_word_list = qn.split()
+            fuzzy_ok = (
+                allow_fuzzy
+                and len(qn) >= 8
+                and len(q_words) >= 2
+                and (from_preferred_tracks or q_word_list[-1] not in GENERIC_VIBE_WORDS)
+            )
+            q_len = len(qn)
+            max_len_diff = max(6, int(q_len * 0.35))
+            for idx, full_norm, core_norm, t_words in title_index:
+                if meta[idx]["id"] in banned:
+                    continue
+                score = 0.0
+                if qn == full_norm:
+                    score = 1.01
+                elif qn == core_norm:
+                    score = 1.0
+                elif fuzzy_ok and t_words and abs(len(core_norm) - q_len) <= max_len_diff:
+                    overlap = len(q_words & t_words) / max(len(q_words), len(t_words))
+                    if overlap >= 0.45:
+                        ratio = difflib.SequenceMatcher(None, qn, core_norm).ratio()
+                        if ratio >= 0.78:
+                            score = ratio
+                if score > 0.0:
+                    prev = best_by_idx.get(idx, 0.0)
+                    if score > prev:
+                        best_by_idx[idx] = score
+
+        if not best_by_idx:
+            return []
+
+        def _sort_key(pair: tuple[int, float]) -> tuple[Any, ...]:
+            idx, score = pair
+            item = meta[idx]
+            is_exact = 0 if score >= 1.0 else 1
+            artist_boost = 0 if self._artist_matches_preferred(item["artist"], preferred_artists) else 1
+            vkind = _version_kind(item["title"], item["album"], item["rel_path"])
+            vpen = _version_penalty(vkind, version_preference)
+            prominence = -min(artist_counts.get(item["artist"].lower(), 0), 50)
+            ext_r, br, sr = _quality_score(item)
+            return (is_exact, artist_boost, vpen, -round(score, 2), prominence, -ext_r, -br, -sr)
+
+        ranked = sorted(best_by_idx.items(), key=_sort_key)
+        return [(score, idx) for idx, score in ranked]
 
     def _find_preferred_tracks(
         self,
@@ -494,6 +854,351 @@ class SonicEngine:
                 out.extend(bucket)
         return out
 
+    def browse_artists(self, query: str = "", limit: int = 80) -> list[dict[str, Any]]:
+        self.reload_if_grown()
+        q = (query or "").strip().lower()
+        with self._lock:
+            display_names: dict[str, str] = {}
+            for a in self.known_artists:
+                display_names.setdefault(a.lower(), a)
+            counts = dict(self.artist_counts)
+        items: list[tuple[int, int, str]] = []
+        for alow, cnt in counts.items():
+            name = display_names.get(alow, alow)
+            if not name or name == "(Unknown Artist)":
+                continue
+            nlow = name.lower()
+            if q:
+                if nlow.startswith(q):
+                    rank = 0
+                elif q in nlow:
+                    rank = 1
+                else:
+                    continue
+            else:
+                rank = 0
+            items.append((rank, -cnt, name))
+        items.sort(key=lambda t: (t[0], t[1], t[2].lower()))
+        return [{"name": name, "count": -ncnt} for _, ncnt, name in items[: max(1, min(300, int(limit)))]]
+
+    def browse_genres(self, limit: int = 50) -> list[dict[str, Any]]:
+        self.reload_if_grown()
+        with self._lock:
+            counts: dict[str, int] = {}
+            casings: dict[str, dict[str, int]] = {}
+            for idx, item in enumerate(self.meta):
+                if not self.canonical_mask[idx] or item["id"] in self.banned_ids:
+                    continue
+                g = (item.get("genre") or "").strip()
+                if not g:
+                    continue
+                glow = g.lower()
+                counts[glow] = counts.get(glow, 0) + 1
+                cmap = casings.setdefault(glow, {})
+                cmap[g] = cmap.get(g, 0) + 1
+        ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+        out: list[dict[str, Any]] = []
+        for glow, cnt in ranked[: max(1, min(200, int(limit)))]:
+            best_name = max(casings[glow].items(), key=lambda p: p[1])[0]
+            out.append({"name": best_name, "count": cnt})
+        return out
+
+    def play_filter(
+        self,
+        *,
+        artist: str | None = None,
+        genre: str | None = None,
+        year_min: int | None = None,
+        year_max: int | None = None,
+        mood: str | None = None,
+        lock_artist: bool = False,
+        count: int = 20,
+    ) -> dict[str, Any]:
+        self.reload_if_grown()
+        lim = max(1, min(50, int(count or 20)))
+
+        if artist and artist.strip():
+            artist_clean = artist.strip()
+            indices = self._find_artist_indices([artist_clean])
+            if not indices:
+                return {
+                    "summary": f"No tracks found for '{artist_clean}'.",
+                    "tracks": [],
+                    "session_active": self.session_vec is not None,
+                    "session_label": self.session_label,
+                    "locked_artist": self.locked_artist,
+                    "vibe_mode": self.vibe_mode,
+                }
+            ordered = self._find_preferred_tracks(indices, [], [], year_min, year_max, version_preference="studio")
+            primary_artist = self.meta[ordered[0]]["artist"]
+            seed_pool = ordered[: min(16, len(ordered))]
+            centroid = _norm(self.mat[seed_pool].mean(axis=0))
+
+            if lock_artist:
+                with self._lock:
+                    self.locked_artist = primary_artist
+                    self.vibe_mode = "lock"
+                    self.session_vec = centroid
+                    self.session_context = f"artist:{primary_artist.lower()}"
+                    self.active_mood = None
+                    self.session_label = f"🔒 {primary_artist}"
+                self._save_state()
+                tracks = [
+                    self._format_track(idx, 1.0, f"Locked: {self.meta[idx]['artist']}")
+                    for idx in ordered[:lim]
+                ]
+                return {
+                    "summary": f"Locked strictly to {primary_artist} ({len(ordered)} tracks).",
+                    "tracks": tracks,
+                    "session_active": True,
+                    "session_label": self.session_label,
+                    "locked_artist": self.locked_artist,
+                    "vibe_mode": self.vibe_mode,
+                }
+
+            with self._lock:
+                self.locked_artist = None
+                if self.vibe_mode == "lock":
+                    self.vibe_mode = "drift"
+                self.session_vec = centroid
+                self.session_context = f"artist:{primary_artist.lower()}"
+                self.active_mood = None
+                self.session_label = primary_artist
+            self._save_state()
+            results: list[dict[str, Any]] = []
+            seen_ids: set[int] = set()
+            for idx in ordered[: min(6, lim)]:
+                tid = self.meta[idx]["id"]
+                if tid in seen_ids:
+                    continue
+                seen_ids.add(tid)
+                results.append(self._format_track(idx, 1.0, f"Artist: {self.meta[idx]['artist']}"))
+            if len(results) < lim:
+                results.extend(
+                    self._rank_from_vector(
+                        centroid,
+                        count=lim - len(results),
+                        exclude_ids=seen_ids,
+                        reason="Related / Sonic",
+                        year_min=year_min,
+                        year_max=year_max,
+                        version_preference="studio",
+                    )
+                )
+            return {
+                "summary": f"Playing {primary_artist} + similar tracks.",
+                "tracks": results,
+                "session_active": True,
+                "session_label": self.session_label,
+                "locked_artist": None,
+                "vibe_mode": self.vibe_mode,
+            }
+
+        if (genre and genre.strip()) or year_min is not None or year_max is not None:
+            glow = (genre or "").strip().lower()
+            studio_pool: list[int] = []
+            other_pool: list[int] = []
+            with self._lock:
+                for idx, item in enumerate(self.meta):
+                    if not self.canonical_mask[idx] or item["id"] in self.banned_ids:
+                        continue
+                    if glow and glow not in (item.get("genre") or "").lower():
+                        continue
+                    if (year_min is not None or year_max is not None) and not self._in_era(item.get("year"), year_min, year_max, pad=0):
+                        continue
+                    if _version_kind(item["title"], item["album"], item["rel_path"]) == "studio":
+                        studio_pool.append(idx)
+                    else:
+                        other_pool.append(idx)
+            if not studio_pool and not other_pool:
+                return {
+                    "summary": "No matching tracks found.",
+                    "tracks": [],
+                    "session_active": self.session_vec is not None,
+                    "session_label": self.session_label,
+                    "locked_artist": self.locked_artist,
+                    "vibe_mode": self.vibe_mode,
+                }
+            self.rng.shuffle(studio_pool)
+            self.rng.shuffle(other_pool)
+            pool = studio_pool + other_pool
+            seed_pool = pool[: min(16, len(pool))]
+            centroid = _norm(self.mat[seed_pool].mean(axis=0))
+            ctx_key = f"genre:{glow}" if glow else f"decade:{year_min}-{year_max}"
+            parts: list[str] = []
+            if genre and genre.strip():
+                parts.append(genre.strip())
+            if year_min is not None and year_max is not None:
+                parts.append(f"{year_min}s" if (year_max - year_min) == 9 and year_min % 10 == 0 else f"{year_min}–{year_max}")
+            elif year_min is not None:
+                parts.append(f"{year_min}+")
+            label = " • ".join(parts) or "Filtered"
+            with self._lock:
+                blended, used_mem = self._blend_with_memory_locked(ctx_key, centroid)
+                self.locked_artist = None
+                if self.vibe_mode == "lock":
+                    self.vibe_mode = "drift"
+                self.session_vec = blended
+                self.session_context = ctx_key
+                self.active_mood = None
+                self.session_label = label
+                if used_mem and pool:
+                    scores = (self.mat[pool] @ blended) + self.rng.normal(0.0, 0.025, size=(len(pool),)).astype(np.float32)
+                    order = np.argsort(-scores)
+                    ranked_pool = [pool[int(i)] for i in order]
+                else:
+                    ranked_pool = pool
+            self._save_state()
+            tracks = [self._format_track(idx, 1.0, label) for idx in ranked_pool[:lim]]
+            mem_note = " (remembered vibe)" if used_mem else ""
+            return {
+                "summary": f"Playing {label} ({len(pool)} matching tracks){mem_note}.",
+                "tracks": tracks,
+                "session_active": True,
+                "session_label": self.session_label,
+                "locked_artist": None,
+                "vibe_mode": self.vibe_mode,
+            }
+
+        if mood and mood.strip():
+            mkey = mood.strip().lower().replace(" ", "_")
+            profile = MOOD_PROFILES.get(mkey)
+            seed_artists: tuple[str, ...] = ()
+            if profile:
+                nice = profile["label"]
+                desc = profile["caption"]
+                seed_artists = profile.get("seed_artists", ())
+                boost_genres = profile.get("boost_genres", ())
+                penalize_genres = profile.get("penalize_genres", ())
+            else:
+                nice = mkey.replace("_", " ").title()
+                desc = mood.strip()
+                boost_genres = ()
+                penalize_genres = ()
+
+            seed_idxs: list[int] = []
+            if seed_artists:
+                for sa in seed_artists:
+                    matches = self._find_artist_indices([sa])
+                    studio = [
+                        i for i in matches
+                        if _version_kind(self.meta[i]["title"], self.meta[i]["album"], self.meta[i]["rel_path"]) == "studio"
+                    ]
+                    pick_pool = studio if studio else matches
+                    if pick_pool:
+                        self.rng.shuffle(pick_pool)
+                        seed_idxs.extend(pick_pool[:3])
+                self.rng.shuffle(seed_idxs)
+                seed_idxs = seed_idxs[:30]
+
+            if len(seed_idxs) >= 3:
+                qvec = _norm(self.mat[seed_idxs].mean(axis=0))
+                rel_set = {a.lower() for a in seed_artists}
+            else:
+                qvec = self.encode_text(desc)
+                rel_set = set()
+
+            ctx_key = f"mood:{mkey}"
+            with self._lock:
+                blended, used_mem = self._blend_with_memory_locked(ctx_key, qvec)
+                self.locked_artist = None
+                if self.vibe_mode == "lock":
+                    self.vibe_mode = "drift"
+                self.session_vec = blended
+                self.session_context = ctx_key
+                self.active_mood = mkey
+                self.session_label = f"Mood: {nice}"
+            self._save_state()
+            tracks = self._rank_from_vector(
+                blended,
+                count=lim,
+                exclude_ids=set(),
+                reason=f"Mood: {nice}",
+                related_artists=rel_set,
+                version_preference="studio",
+                boost_genres=boost_genres,
+                penalize_genres=penalize_genres,
+            )
+            mem_note = " (remembered vibe)" if used_mem else ""
+            return {
+                "summary": f"Playing {nice} vibe from your library{mem_note}.",
+                "tracks": tracks,
+                "session_active": True,
+                "session_label": self.session_label,
+                "locked_artist": None,
+                "vibe_mode": self.vibe_mode,
+            }
+
+        return {
+            "summary": "Fresh picks from your library.",
+            "tracks": self.next_tracks(lim),
+            "session_active": self.session_vec is not None,
+            "session_label": self.session_label,
+            "locked_artist": self.locked_artist,
+            "vibe_mode": self.vibe_mode,
+        }
+
+    def start_freeform(self, count: int = 20) -> dict[str, Any]:
+        """Clear all artist/mood/genre locks and start wandering freely from a fresh random track."""
+        self.reload_if_grown()
+        lim = max(1, min(50, int(count or 20)))
+        with self._lock:
+            self.locked_artist = None
+            self.vibe_mode = "drift"
+            if len(self.meta) == 0:
+                return {
+                    "summary": "Library is empty.",
+                    "tracks": [],
+                    "session_active": False,
+                    "session_label": "Freeform Drift",
+                    "locked_artist": None,
+                    "vibe_mode": "drift",
+                }
+            valid = [
+                int(i)
+                for i in np.flatnonzero(self.canonical_mask)
+                if self.meta[int(i)]["id"] not in self.banned_ids
+            ]
+            fresh = [i for i in valid if self.meta[i]["id"] not in self.recent_ids]
+            pool = fresh if fresh else (valid if valid else [int(i) for i in np.flatnonzero(self.canonical_mask)])
+            seed_idx = int(self.rng.choice(pool))
+            seed_id = self.meta[seed_idx]["id"]
+            self.session_vec = self.mat[seed_idx].copy()
+            self.session_context = "freeform"
+            self.active_mood = None
+            self.session_label = "Freeform Drift"
+            vec = self.session_vec.copy()
+            first = self._format_track(seed_idx, 1.0, "Freeform")
+        self._save_state()
+        rest = self._rank_from_vector(vec, count=max(0, lim - 1), exclude_ids={seed_id}, reason="Freeform Drift")
+        return {
+            "summary": "Freeform drift across your whole library.",
+            "tracks": [first, *rest],
+            "session_active": True,
+            "session_label": "Freeform Drift",
+            "locked_artist": None,
+            "vibe_mode": "drift",
+        }
+
+    def set_artist_lock(self, artist: str | None) -> dict[str, Any]:
+        if artist and artist.strip():
+            return self.play_filter(artist=artist.strip(), lock_artist=True, count=20)
+        with self._lock:
+            self.locked_artist = None
+            if self.vibe_mode == "lock":
+                self.vibe_mode = "drift"
+            if self.session_label and self.session_label.startswith("🔒 "):
+                self.session_label = self.session_label[2:].strip()
+            res = {
+                "summary": "Artist lock cleared — drifting freely again.",
+                "locked_artist": None,
+                "vibe_mode": self.vibe_mode,
+                "session_label": self.session_label,
+                "tracks": [],
+            }
+        self._save_state()
+        return res
+
     def handle_command(
         self,
         text: str,
@@ -519,8 +1224,50 @@ class SonicEngine:
                     "session_label": None,
                 }
             known_artists = list(self.known_artists)
+        known_artist_cores = {_strip_the(a.lower()) for a in known_artists}
 
-        plan = interpret_request(raw, known_artists, now_playing=now_playing, alt_text=alt_text)
+        # Pre-check for exact or fuzzy library song-title matches to guide the DJ brain
+        raw_title_candidates: list[str] = []
+        for cand_src in ([raw, alt_text] if alt_text else [raw]):
+            stripped = self._strip_prefix(cand_src)
+            if not stripped:
+                continue
+            sn = _norm_text(stripped)
+            if not sn or _strip_the(sn) in known_artist_cores:
+                continue
+            if any(w in PRE_HINT_SKIP_WORDS for w in sn.split()):
+                continue
+            raw_title_candidates.append(stripped)
+
+        pre_title_hits = (
+            self._find_title_matches(raw_title_candidates, allow_fuzzy=True)
+            if raw_title_candidates
+            else []
+        )
+        title_hints: list[str] = []
+        if pre_title_hits:
+            grouped_titles: dict[str, tuple[str, list[str]]] = {}
+            for _score, idx in pre_title_hits:
+                item = self.meta[idx]
+                t_key = _norm_text(_strip_parens(item["title"])) or _norm_text(item["title"])
+                if t_key not in grouped_titles:
+                    if len(grouped_titles) >= 4:
+                        continue
+                    grouped_titles[t_key] = (item["title"], [])
+                disp_title, artists_for_title = grouped_titles[t_key]
+                if item["artist"] not in artists_for_title and len(artists_for_title) < 4:
+                    artists_for_title.append(item["artist"])
+                grouped_titles[t_key] = (disp_title, artists_for_title)
+            for disp_title, artists_for_title in grouped_titles.values():
+                title_hints.append(f"\"{disp_title}\" ({', '.join(artists_for_title)})")
+
+        plan = interpret_request(
+            raw,
+            known_artists,
+            now_playing=now_playing,
+            alt_text=alt_text,
+            title_hints=title_hints or None,
+        )
         intent = plan["intent"]
 
         if intent in {"skip", "pause", "resume", "star", "ignore", "generate", "stop_generate"}:
@@ -542,17 +1289,180 @@ class SonicEngine:
                 "session_label": self.session_label,
             }
 
+        if intent == "lock_artist":
+            target = (
+                (plan["artists"][0] if plan.get("artists") else None)
+                or (
+                    str(now_playing.get("artist")).strip()
+                    if now_playing and not now_playing.get("is_generated") and now_playing.get("artist")
+                    else None
+                )
+            )
+            if not target:
+                return {
+                    "summary": "Say an artist name or play a library track first to lock.",
+                    "control_action": "ignore",
+                    "tracks": [],
+                    "plan": plan,
+                    "session_active": self.session_vec is not None,
+                    "session_label": self.session_label,
+                    "locked_artist": self.locked_artist,
+                    "vibe_mode": self.vibe_mode,
+                }
+            res = self.set_artist_lock(target)
+            already_playing = bool(
+                now_playing
+                and not now_playing.get("is_generated")
+                and res.get("locked_artist")
+                and str(now_playing.get("artist") or "").strip().lower()
+                == str(res["locked_artist"]).strip().lower()
+            )
+            return {
+                **res,
+                "control_action": "lock_artist",
+                "keep_current": already_playing,
+                "plan": plan,
+            }
+
+        if intent == "unlock_artist":
+            res = self.set_artist_lock(None)
+            return {
+                **res,
+                "control_action": "unlock_artist",
+                "plan": plan,
+            }
+
+        if intent == "freeform":
+            res = self.start_freeform(count=20)
+            res["plan"] = plan
+            return res
+
+        if intent == "mood" and plan.get("mood"):
+            res = self.play_filter(mood=str(plan["mood"]), count=20)
+            res["plan"] = plan
+            return res
+
         if intent == "bridge" and plan.get("bridge_from") and plan.get("bridge_to"):
+            with self._lock:
+                self.locked_artist = None
+                if self.vibe_mode == "lock":
+                    self.vibe_mode = "drift"
             res = self._bridge_command(str(plan["bridge_from"]), str(plan["bridge_to"]))
             res["plan"] = plan
             return res
 
         # Intent == "play": Tier 1 (preferred hit tracks) -> Tier 2 (album/era) -> Tier 3 (related artists + CLAP)
+        with self._lock:
+            self.locked_artist = None
+            if self.vibe_mode == "lock":
+                self.vibe_mode = "drift"
         artist_indices = self._find_artist_indices(plan["artists"])
         year_min = plan["year_min"]
         year_max = plan["year_max"]
         version_pref = plan.get("version_preference", "studio")
         related_low = {a.lower() for a in plan["related_artists"]}
+        det_artists = plan.get("det_artists") or []
+
+        speech_utterances = [self._strip_prefix(raw)] + ([self._strip_prefix(alt_text)] if alt_text else [])
+        grounded_pref_tracks = [
+            t for t in plan["preferred_tracks"] if _title_grounded_in_speech(t, speech_utterances)
+        ]
+        title_hits_from_plan = self._find_title_matches(
+            grounded_pref_tracks,
+            version_preference=version_pref,
+            preferred_artists=plan["artists"],
+            allow_fuzzy=True,
+            from_preferred_tracks=True,
+        )
+        if not det_artists or not title_hits_from_plan:
+            merged_by_idx: dict[int, float] = {idx: sc for sc, idx in title_hits_from_plan}
+            for sc, idx in pre_title_hits:
+                if sc > merged_by_idx.get(idx, 0.0):
+                    merged_by_idx[idx] = sc
+            if merged_by_idx:
+                def _merge_key(pair: tuple[int, float]) -> tuple[Any, ...]:
+                    idx, sc = pair
+                    item = self.meta[idx]
+                    is_exact = 0 if sc >= 1.0 else 1
+                    artist_boost = 0 if self._artist_matches_preferred(item["artist"], plan["artists"]) else 1
+                    vkind = _version_kind(item["title"], item["album"], item["rel_path"])
+                    vpen = _version_penalty(vkind, version_pref)
+                    prominence = -min(self.artist_counts.get(item["artist"].lower(), 0), 50)
+                    ext_r, br, sr = _quality_score(item)
+                    return (is_exact, artist_boost, vpen, -round(sc, 2), prominence, -ext_r, -br, -sr)
+
+                title_hits = [(sc, idx) for idx, sc in sorted(merged_by_idx.items(), key=_merge_key)]
+            else:
+                title_hits = []
+        else:
+            title_hits = title_hits_from_plan
+
+        # Hallucination guard: if the user did NOT name an artist and the LLM guessed an artist
+        # that doesn't match any of the top library title hits, bypass the hallucinated artist.
+        hallucinated_artist = False
+        if artist_indices and not det_artists and title_hits:
+            artist_idx_set = set(artist_indices)
+            top_title_indices = [idx for _sc, idx in title_hits[:5]]
+            if not any(idx in artist_idx_set for idx in top_title_indices):
+                hallucinated_artist = True
+                artist_indices = []
+
+        if not artist_indices and title_hits:
+            top_score, top_idx = title_hits[0]
+            top_item = self.meta[top_idx]
+            top_artist = top_item["artist"]
+            top_title = top_item["title"]
+            centroid = _norm(self.mat[top_idx])
+            with self._lock:
+                self.session_vec = centroid
+                self.session_context = f"artist:{top_artist.lower()}"
+                self.active_mood = None
+                self.session_label = f"{top_artist} — {top_title}"
+            self._save_state()
+
+            results = []
+            seen_ids: set[int] = set()
+            seen_artist_titles: set[tuple[str, str]] = set()
+            for _sc, idx in title_hits:
+                if len(results) >= 3:
+                    break
+                item = self.meta[idx]
+                tid = item["id"]
+                if tid in seen_ids:
+                    continue
+                at_key = (item["artist"].lower(), _norm_text(_strip_parens(item["title"])))
+                if at_key in seen_artist_titles and len(title_hits) > 1:
+                    continue
+                seen_ids.add(tid)
+                seen_artist_titles.add(at_key)
+                vkind = _version_kind(item["title"], item["album"], item["rel_path"])
+                ver_tag = f" ({vkind})" if vkind != "studio" else ""
+                results.append(self._format_track(idx, 1.0, f"Title Match: {item['artist']}{ver_tag}"))
+
+            neighbors = self._rank_from_vector(
+                centroid,
+                count=14,
+                exclude_ids=seen_ids,
+                reason="Related / Sonic",
+                related_artists=related_low,
+                year_min=year_min,
+                year_max=year_max,
+                version_preference=version_pref,
+            )
+            results.extend(neighbors)
+
+            summary = (
+                f"Playing '{top_title}' by {top_artist}."
+                if hallucinated_artist or not plan["explanation"]
+                else plan["explanation"]
+            )
+            return {
+                "summary": summary,
+                "tracks": results,
+                "plan": plan,
+                "session_active": True,
+                "session_label": self.session_label,
+            }
 
         if artist_indices:
             ordered_artist = self._find_preferred_tracks(
@@ -570,7 +1480,10 @@ class SonicEngine:
             ver_label = f" [{version_pref}]" if version_pref in {"studio", "live", "acoustic"} else ""
             with self._lock:
                 self.session_vec = centroid
+                self.session_context = f"artist:{artist_label.lower()}"
+                self.active_mood = None
                 self.session_label = f"{artist_label}{era_label}{ver_label}"
+            self._save_state()
 
             results: list[dict[str, Any]] = []
             seen_ids: set[int] = set()
@@ -646,6 +1559,8 @@ class SonicEngine:
         year_min: int | None = None,
         year_max: int | None = None,
         version_preference: str = "studio",
+        boost_genres: tuple[str, ...] = (),
+        penalize_genres: tuple[str, ...] = (),
     ) -> list[dict[str, Any]]:
         exclude = set(exclude_ids or ())
         rel_set = related_artists or set()
@@ -659,7 +1574,14 @@ class SonicEngine:
                 if rel_set:
                     alow = item["artist"].lower()
                     if any(r == alow or (len(r) >= 4 and r in alow) for r in rel_set):
-                        ranked_scores[i] += 0.14
+                        ranked_scores[i] += 0.10
+                if boost_genres or penalize_genres:
+                    glow = (item.get("genre") or "").lower()
+                    if glow:
+                        if boost_genres and any(bg in glow for bg in boost_genres):
+                            ranked_scores[i] += 0.08
+                        if penalize_genres and any(pg in glow for pg in penalize_genres):
+                            ranked_scores[i] -= 0.22
                 if (year_min is not None or year_max is not None) and item["year"]:
                     lo = (year_min - 12) if year_min is not None else 0
                     hi = (year_max + 12) if year_max is not None else 9999
@@ -715,6 +1637,20 @@ class SonicEngine:
         with self._lock:
             if len(self.meta) == 0:
                 return []
+            locked = self.locked_artist
+            recent_id_set = set(self.recent_ids)
+        if locked:
+            indices = self._find_artist_indices([locked])
+            if indices:
+                excl = set(exclude_ids or ())
+                fresh = [idx for idx in indices if self.meta[idx]["id"] not in excl and self.meta[idx]["id"] not in recent_id_set]
+                pool = fresh if fresh else [idx for idx in indices if self.meta[idx]["id"] not in excl] or indices
+                self.rng.shuffle(pool)
+                return [
+                    self._format_track(idx, 1.0, f"Locked: {self.meta[idx]['artist']}")
+                    for idx in pool[:count]
+                ]
+        with self._lock:
             if self.session_vec is None:
                 valid = np.flatnonzero(self.canonical_mask)
                 if valid.size == 0:
@@ -732,6 +1668,7 @@ class SonicEngine:
             idx = self.id_to_idx.get(int(track_id))
             if idx is not None:
                 self.recent_artists.append(self.meta[idx]["artist"].lower())
+        self._save_state()
 
     def record_feedback(self, track_id: int, event: str) -> dict[str, Any]:
         ev = (event or "").strip().lower()
@@ -761,6 +1698,9 @@ class SonicEngine:
                     self.session_vec = _norm(self.session_vec - 0.45 * tv)
                 elif ev in {"star", "complete"}:
                     self.session_vec = _norm(0.75 * self.session_vec + 0.25 * tv)
+                if self.session_vec is not None:
+                    self._remember_context_vec_locked(self.session_context, self.session_vec)
+        self._save_state()
 
         if ev in {"skip_early", "ban", "skip_mid"}:
             replacement = self.next_tracks(12, exclude_ids={tid})
