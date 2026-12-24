@@ -19,7 +19,6 @@ Most music players force a bad choice: manually hunt through gigabytes of messy 
 NeedleDrop treats local music and local AI as one cohesive desktop product:
 
 - **Read-only local library first:** Recursively indexes FLAC, MP3, WAV, M4A, OGG, Opus, and more into SQLite with `laion/larger_clap_music` embeddings—never touching or moving a single file in your music folder.
-- **Studio-over-live & quality-first deduplication:** Automatically prefers FLAC over MP3 and studio recordings over random live bootlegs when you ask for a song (and listens if you ask for the live/acoustic version).
 - **Natural-language DJ brain + instant fast-paths:** Runs locally via **Ollama (`qwen2.5:3b`)** (or optional OpenRouter). Fuzzy song-title matching recovers offline speech mishearings, while deterministic **`< 5ms` fast-paths** handle simple artist, mood, lock/unlock, freeform, and playback commands with zero LLM wait. Handles era requests (*"90s Cake radio hits"*), version follow-ups (*"give me the studio version"*), and **sonic bridges** (*"bridge Yes to Miles Davis"*).
 - **Skip-driven Vibe Compass & Persistent Vibe Memory:** No creepy webcam or email mood tracking. Early skips push recommendations away; full listens and `★ STAR` pull them closer (`DRIFT` / `LOCK` / `EXPLORE` modes). Active session state persists across restarts (`data/session_state.json`), and per-context **Vibe Memory** blends `70%` of your steered vibe when returning to a Genre or Mood.
 - **Mobile / Car Streaming PWA (`/car`):** Installable Home Screen app with:
@@ -63,7 +62,7 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 ```mermaid
 flowchart LR
     Deck["Electron Winamp-style Deck\n(desktop/)"] <-->|HTTP 206 / WS| API["FastAPI Backend\n(127.0.0.1:8787)"]
-    Car["Mobile / Car PWA (/car)\nDual-Audio + Watchdog"] <-->|HTTPS Reverse Proxy\n(Tailscale / Cloudflare)| Auth["auth.py\nQR Pairing & HMAC Cookie"]
+    Car["Mobile / Car PWA (/car)\nDual-Audio + Watchdog"] <-->|HTTPS Proxy| Auth["auth.py\nQR Pairing & HMAC Cookie"]
     Auth <--> API
     API --> Transcode["transcode.py\n160k MP3 + Prefetch"]
     API --> Sonic["CLAP Sonic Engine +\nVibe Memory (CPU)"]
