@@ -204,3 +204,11 @@ NeedleDrop is licensed under the **MIT License** — see [LICENSE](LICENSE).
 See [ATTRIBUTION.md](ATTRIBUTION.md) for full dependency and model licensing (including `tinytag` MIT for read-only metadata scanning, `laion/larger_clap_music` Apache-2.0, `Vosk` Apache-2.0, and `ACE-Step 1.5` MIT).
 
 *Winamp is a trademark of Nullsoft; NeedleDrop is an original clean-room interface homage and contains no Winamp assets or code.*
+
+## About
+
+Built by [John Van Straalen](https://www.linkedin.com/in/john-van-straalen-6b16b65/) at
+[Lodebek Computer Services LLC](https://lodebek.com). Twenty-five years shipping software: two decades in QA,
+product management since 2020, and AI delivery for paying clients since 2024.
+
+Want a tool like this built for your team? Get in touch at [lodebek.com](https://lodebek.com) or browse more shipped work at [lodebek.com/work](https://lodebek.com/work/).
