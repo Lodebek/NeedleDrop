@@ -21,16 +21,17 @@ import numpy as np
 import psutil
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from server.alexa import AlexaSkillHandler, resolve_alexa_base_url, verify_alexa_request, verify_media_token
 from server.auth import SESSION_COOKIE_NAME, AuthManager
 from server.ducking import WasapiDuckMonitor
 from server.generator import AceStepGenerator
 from server.hotkeys import WindowsHotkeyManager
 from server.ml_worker import MLWorkerClient
-from server.sonic import SonicEngine
-from server.transcode import get_mobile_audio_path, prefetch_mobile_audio
+from server.sonic import SonicEngine, _norm_client_id
+from server.transcode import ALEXA_PASSTHROUGH_EXTS, get_mobile_audio_path, prefetch_mobile_audio
 from server.voice import INITIAL_PROMPT, LocalVoiceListener
 from server.wakeword import WakeWordListener
 
@@ -100,7 +101,8 @@ class ConnectionHub:
     async def broadcast(self, message: dict[str, Any]) -> None:
         target_client = (
             str(message.get("client_id"))
-            if message.get("type") == "generate" and message.get("client_id")
+            if message.get("type") in {"generate", "artist_lock", "mode", "now_playing"}
+            and message.get("client_id")
             else None
         )
         dead: list[WebSocket] = []
@@ -140,6 +142,28 @@ generator = AceStepGenerator(
 )
 
 
+def _append_playback_issue(rec: dict[str, Any]) -> None:
+    if "ts" not in rec:
+        rec = {"ts": datetime.now(timezone.utc).isoformat(), **rec}
+    try:
+        PLAYBACK_ISSUES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with PLAYBACK_ISSUES_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        if PLAYBACK_ISSUES_PATH.stat().st_size > 512 * 1024:
+            lines = PLAYBACK_ISSUES_PATH.read_text(encoding="utf-8").splitlines()[-400:]
+            PLAYBACK_ISSUES_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+alexa_handler = AlexaSkillHandler(
+    sonic=sonic,
+    generator=generator,
+    auth_mgr=auth_mgr,
+    log_issue_fn=_append_playback_issue,
+)
+
+
 def _wake_paused_reason() -> str | None:
     if voice_listener.status != "idle":
         return "voice"
@@ -166,6 +190,17 @@ wake_listener = WakeWordListener(
     on_state=lambda state: hub.broadcast_threadsafe({"type": "wakeword_state", "state": state}),
 )
 now_playing_state: dict[str, Any] = {}
+now_playing_by_client: dict[str, dict[str, Any]] = {}
+
+
+def _resolve_client_id(request: Request, body_client_id: str | None = None) -> str:
+    raw = (
+        body_client_id
+        or request.headers.get("x-needledrop-client")
+        or request.query_params.get("client_id")
+        or "desktop"
+    )
+    return _norm_client_id(raw)
 
 
 @asynccontextmanager
@@ -197,7 +232,11 @@ app.add_middleware(
 
 @app.middleware("http")
 async def enforce_remote_auth(request: Request, call_next):
-    if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
+    if (
+        request.method == "OPTIONS"
+        or request.url.path in PUBLIC_PATHS
+        or request.url.path.startswith("/alexa/")
+    ):
         return await call_next(request)
     client_host = request.client.host if request.client else None
     ok, code, reason = auth_mgr.check_request_auth(request.headers, request.cookies, client_host)
@@ -210,6 +249,7 @@ class CommandBody(BaseModel):
     text: str = ""
     alt_text: str | None = None
     now_playing: dict[str, Any] | None = None
+    client_id: str | None = None
 
 
 class LoginBody(BaseModel):
@@ -223,10 +263,12 @@ class PairBody(BaseModel):
 class FeedbackBody(BaseModel):
     track_id: int
     event: str
+    client_id: str | None = None
 
 
 class ModeBody(BaseModel):
     mode: str
+    client_id: str | None = None
 
 
 class FilterPlayBody(BaseModel):
@@ -277,6 +319,7 @@ class ClientLogBody(BaseModel):
 
 class LockArtistBody(BaseModel):
     artist: str | None = None
+    client_id: str | None = None
 
 
 class DuckConfigBody(BaseModel):
@@ -315,14 +358,15 @@ class GenerateBody(BaseModel):
 
 
 @app.get("/api/status")
-def api_status() -> dict[str, Any]:
+def api_status(request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request)
     lan_ip = _get_lan_ip()
-    st = sonic.get_status()
+    st = sonic.get_status(client_id=cid)
     st["ducking"] = duck_monitor.get_state()
     st["hotkeys"] = hotkey_manager.get_state()
     st["voice"] = voice_listener.get_state()
     st["wakeword"] = wake_listener.get_state()
-    st["generator"] = generator.check_health()
+    st["generator"] = generator.check_health(client_id=cid)
     st["ml_worker"] = ml_worker.get_state()
     try:
         mi = psutil.Process(os.getpid()).memory_info()
@@ -334,7 +378,7 @@ def api_status() -> dict[str, Any]:
         st["memory"] = None
     st["lan_ip"] = lan_ip
     st["remote_url"] = f"http://{lan_ip}:8787/remote"
-    st["now_playing"] = now_playing_state
+    st["now_playing"] = now_playing_by_client.get(cid, now_playing_state if cid == "desktop" else {})
     return st
 
 
@@ -628,6 +672,51 @@ def stream_audio(track_id: int, request: Request, quality: str = "original"):
     return _stream_audio_file(path_str, ext, request)
 
 
+_FOLDER_ART_NAMES = (
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "folder.jpg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+    "album.jpg",
+)
+
+
+@app.get("/api/artwork/{track_id}")
+def get_artwork(track_id: int):
+    cache_headers = {"Cache-Control": "private, max-age=86400"}
+    found = sonic.get_track_path(track_id)
+    if found and os.path.isfile(found[0]):
+        path_str = found[0]
+        try:
+            import tinytag
+
+            tag = tinytag.TinyTag.get(path_str, tags=False, duration=False, image=True)
+            img = tag.images.front_cover or tag.images.any
+            if img and img.data:
+                return Response(
+                    content=img.data,
+                    media_type=img.mime_type or "image/jpeg",
+                    headers=cache_headers,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            parent = Path(path_str).parent
+            if parent.is_dir():
+                by_low = {p.name.lower(): p for p in parent.iterdir() if p.is_file()}
+                for name in _FOLDER_ART_NAMES:
+                    cand = by_low.get(name)
+                    if cand is not None and cand.stat().st_size <= 5 * 1024 * 1024:
+                        mt = "image/png" if cand.suffix.lower() == ".png" else "image/jpeg"
+                        return FileResponse(str(cand), media_type=mt, headers=cache_headers)
+        except OSError:
+            pass
+    return FileResponse(str(ICONS_DIR / "icon-512.png"), media_type="image/png", headers=cache_headers)
+
+
 @app.post("/api/audio/prefetch")
 def prefetch_audio(body: PrefetchBody) -> dict[str, Any]:
     if body.quality != "mobile":
@@ -675,21 +764,76 @@ def client_log(body: ClientLogBody, request: Request) -> dict[str, Any]:
         "was_prefetched": body.was_prefetched,
         "detail": body.detail,
     }
-    try:
-        PLAYBACK_ISSUES_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with PLAYBACK_ISSUES_PATH.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
-        if PLAYBACK_ISSUES_PATH.stat().st_size > 512 * 1024:
-            lines = PLAYBACK_ISSUES_PATH.read_text(encoding="utf-8").splitlines()[-400:]
-            PLAYBACK_ISSUES_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except OSError:
-        pass
+    _append_playback_issue(rec)
     print(
         f"[playback] {body.event} track={body.track_id} ({body.artist} - {body.title}) "
         f"attempt={body.attempt} err={body.error_code} rs={body.ready_state} ns={body.network_state} detail={body.detail}",
         flush=True,
     )
     return {"ok": True}
+
+
+@app.post("/alexa/webhook")
+async def alexa_webhook(request: Request) -> JSONResponse:
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Payload must be a JSON object")
+    except Exception:  # noqa: BLE001
+        return JSONResponse(status_code=400, content={"detail": "Invalid JSON body"})
+
+    client_host = request.client.host if request.client else None
+    proxied = auth_mgr.is_proxied(request.headers, client_host)
+    ok, code, reason = verify_alexa_request(request.headers, raw_body, payload, is_proxied=proxied)
+    if not ok:
+        return JSONResponse(status_code=code, content={"detail": reason})
+
+    base_url = resolve_alexa_base_url(request.headers)
+    resp = await asyncio.to_thread(alexa_handler.handle_request, payload, base_url)
+    return JSONResponse(content=resp)
+
+
+@app.get("/alexa/stream/{kind}/{item_id}")
+def alexa_stream(kind: str, item_id: str, request: Request, exp: int = 0, sig: str = ""):
+    if kind not in {"lib", "gen", "fav"}:
+        raise HTTPException(status_code=404, detail="Invalid stream kind")
+    item_key = f"{kind}:{item_id}"
+    if not verify_media_token(auth_mgr.signing_key, "stream", item_key, exp, sig):
+        raise HTTPException(status_code=403, detail="Invalid or expired stream signature")
+    if kind == "gen":
+        found = generator.get_audio_path(item_id)
+        cache_key = f"gen_{item_id}"
+    elif kind == "fav":
+        found = generator.get_favorite_audio_path(item_id)
+        cache_key = f"fav_{item_id}"
+    else:
+        try:
+            tid = int(item_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid track id") from exc
+        found = sonic.get_track_path(tid)
+        cache_key = tid
+    if not found:
+        raise HTTPException(status_code=404, detail="Track not found")
+    path_str, ext = get_mobile_audio_path(
+        cache_key, found[0], found[1], passthrough_exts=ALEXA_PASSTHROUGH_EXTS
+    )
+    return _stream_audio_file(path_str, ext, request)
+
+
+@app.get("/alexa/art/{track_id}")
+def alexa_artwork(track_id: str, exp: int = 0, sig: str = ""):
+    if not verify_media_token(auth_mgr.signing_key, "art", track_id, exp, sig):
+        raise HTTPException(status_code=403, detail="Invalid or expired artwork signature")
+    cache_headers = {"Cache-Control": "private, max-age=86400"}
+    if track_id == "default":
+        return FileResponse(str(ICONS_DIR / "icon-512.png"), media_type="image/png", headers=cache_headers)
+    try:
+        tid = int(track_id)
+    except ValueError:
+        return FileResponse(str(ICONS_DIR / "icon-512.png"), media_type="image/png", headers=cache_headers)
+    return get_artwork(tid)
 
 
 @app.get("/api/client/playback-issues")
@@ -792,33 +936,42 @@ def trash_generated(gen_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/dj/command")
-async def dj_command(body: CommandBody) -> dict[str, Any]:
-    active_np = body.now_playing if body.now_playing is not None else now_playing_state
-    res = sonic.handle_command(body.text, now_playing=active_np, alt_text=body.alt_text)
+async def dj_command(body: CommandBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
+    active_np = (
+        body.now_playing
+        if body.now_playing is not None
+        else now_playing_by_client.get(cid, now_playing_state if cid == "desktop" else {})
+    )
+    res = sonic.handle_command(body.text, now_playing=active_np, alt_text=body.alt_text, client_id=cid)
     action = res.get("control_action")
     plan_intent = (res.get("plan") or {}).get("intent")
     if action in {"lock_artist", "unlock_artist"}:
         await hub.broadcast(
             {
                 "type": "artist_lock",
+                "client_id": cid,
                 "locked_artist": res.get("locked_artist"),
                 "vibe_mode": res.get("vibe_mode"),
                 "session_label": res.get("session_label"),
             }
         )
     elif action == "stop_generate" or plan_intent in {"play", "bridge"} or (plan_intent in {"mood", "freeform"} and res.get("tracks")):
-        generator.stop_radio("switched_to_library")
+        generator.stop_radio("switched_to_library", client_id=cid)
     return res
 
 
 @app.get("/api/dj/queue")
-def dj_queue(count: int = 15) -> dict[str, Any]:
+def dj_queue(request: Request, count: int = 15) -> dict[str, Any]:
+    cid = _resolve_client_id(request)
+    tracks = sonic.next_tracks(max(1, min(50, count)), client_id=cid)
+    info = sonic.get_session_info(cid)
     return {
-        "tracks": sonic.next_tracks(max(1, min(50, count))),
-        "session_label": sonic.session_label,
-        "locked_artist": sonic.locked_artist,
-        "vibe_mode": sonic.vibe_mode,
-        "active_mood": sonic.active_mood,
+        "tracks": tracks,
+        "session_label": info["session_label"],
+        "locked_artist": info["locked_artist"],
+        "vibe_mode": info["vibe_mode"],
+        "active_mood": info["active_mood"],
     }
 
 
@@ -833,15 +986,17 @@ def library_genres(limit: int = 50) -> dict[str, Any]:
 
 
 @app.post("/api/dj/freeform")
-def dj_freeform(body: FreeformBody) -> dict[str, Any]:
-    res = sonic.start_freeform(count=body.count)
+def dj_freeform(body: FreeformBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
+    res = sonic.start_freeform(count=body.count, client_id=cid)
     if res.get("tracks"):
-        generator.stop_radio("switched_to_library", client_id=body.client_id)
+        generator.stop_radio("switched_to_library", client_id=cid)
     return res
 
 
 @app.post("/api/dj/filter")
-def dj_filter(body: FilterPlayBody) -> dict[str, Any]:
+def dj_filter(body: FilterPlayBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
     res = sonic.play_filter(
         artist=body.artist,
         genre=body.genre,
@@ -850,18 +1005,21 @@ def dj_filter(body: FilterPlayBody) -> dict[str, Any]:
         mood=body.mood,
         lock_artist=body.lock_artist,
         count=body.count,
+        client_id=cid,
     )
     if res.get("tracks"):
-        generator.stop_radio("switched_to_library", client_id=body.client_id)
+        generator.stop_radio("switched_to_library", client_id=cid)
     return res
 
 
 @app.post("/api/dj/lock-artist")
-async def dj_lock_artist(body: LockArtistBody) -> dict[str, Any]:
-    res = sonic.set_artist_lock(body.artist)
+async def dj_lock_artist(body: LockArtistBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
+    res = sonic.set_artist_lock(body.artist, client_id=cid)
     await hub.broadcast(
         {
             "type": "artist_lock",
+            "client_id": cid,
             "locked_artist": res.get("locked_artist"),
             "vibe_mode": res.get("vibe_mode"),
             "session_label": res.get("session_label"),
@@ -871,38 +1029,46 @@ async def dj_lock_artist(body: LockArtistBody) -> dict[str, Any]:
 
 
 @app.post("/api/dj/next")
-def dj_next(count: int = 15) -> dict[str, Any]:
-    return {"tracks": sonic.next_tracks(max(1, min(50, count))), "session_label": sonic.session_label}
+def dj_next(request: Request, count: int = 15) -> dict[str, Any]:
+    cid = _resolve_client_id(request)
+    tracks = sonic.next_tracks(max(1, min(50, count)), client_id=cid)
+    info = sonic.get_session_info(cid)
+    return {"tracks": tracks, "session_label": info["session_label"]}
 
 
 @app.post("/api/dj/feedback")
-def dj_feedback(body: FeedbackBody) -> dict[str, Any]:
-    return sonic.record_feedback(body.track_id, body.event)
+def dj_feedback(body: FeedbackBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
+    return sonic.record_feedback(body.track_id, body.event, client_id=cid)
 
 
 @app.post("/api/dj/mode")
-async def dj_mode(body: ModeBody) -> dict[str, Any]:
+async def dj_mode(body: ModeBody, request: Request) -> dict[str, Any]:
+    cid = _resolve_client_id(request, body.client_id)
     try:
-        mode = sonic.set_mode(body.mode)
+        mode = sonic.set_mode(body.mode, client_id=cid)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await hub.broadcast({"type": "mode", "mode": mode})
+    await hub.broadcast({"type": "mode", "client_id": cid, "mode": mode})
     return {"mode": mode}
 
 
 @app.post("/api/now-playing")
-async def set_now_playing(track: dict[str, Any]) -> dict[str, Any]:
+async def set_now_playing(track: dict[str, Any], request: Request) -> dict[str, Any]:
     global now_playing_state
-    now_playing_state = track
+    cid = _resolve_client_id(request, track.get("client_id") if isinstance(track.get("client_id"), str) else None)
+    now_playing_by_client[cid] = track
+    if cid == "desktop":
+        now_playing_state = track
     tid = track.get("id")
     if track.get("is_generated") and track.get("gen_id"):
         generator.mark_playing(str(track["gen_id"]))
     elif tid is not None and not track.get("is_generated"):
         try:
-            sonic.mark_played(int(tid))
+            sonic.mark_played(int(tid), client_id=cid)
         except (TypeError, ValueError):
             pass
-    await hub.broadcast({"type": "now_playing", "track": track})
+    await hub.broadcast({"type": "now_playing", "client_id": cid, "track": track})
     return {"ok": True}
 
 
@@ -1071,8 +1237,10 @@ async def ws_endpoint(ws: WebSocket) -> None:
                 "voice": voice_listener.get_state(),
                 "wakeword": wake_listener.get_state(),
                 "generator": generator.check_health(client_id=client_id),
-                "now_playing": now_playing_state,
-                "vibe_mode": sonic.vibe_mode,
+                "now_playing": now_playing_by_client.get(
+                    client_id, now_playing_state if client_id == "desktop" else {}
+                ),
+                "vibe_mode": sonic.get_session_info(client_id)["vibe_mode"],
             }
         )
         while True:

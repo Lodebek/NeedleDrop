@@ -225,8 +225,12 @@ function escapeHtml(s) {
 
 async function apiJson(path, opts) {
   const res = await fetch(API + path, {
-    headers: { "Content-Type": "application/json" },
     ...opts,
+    headers: {
+      "Content-Type": "application/json",
+      "X-NeedleDrop-Client": "desktop",
+      ...((opts && opts.headers) || {}),
+    },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -242,6 +246,7 @@ async function playTrack(track, idxInQueue = -1) {
   currentTrack = track;
   currentIdx = idxInQueue >= 0 ? idxInQueue : queue.findIndex((t) => t.id === track.id);
   updateTrackUI(track);
+  updateDesktopMediaSession(track);
   audio.src = track.stream_url ? API + track.stream_url : `${API}/api/audio/${track.id}`;
   if (!isDucked) {
     gainNode.gain.cancelScheduledValues(audioCtx.currentTime);
@@ -1052,7 +1057,79 @@ function drawSpectrumFrame(ts) {
   specRafId = requestAnimationFrame(drawSpectrumFrame);
 }
 
-audio.addEventListener("play", startSpectrum);
+let lastDesktopPosSyncAt = 0;
+
+function updateDesktopPositionState(force = false) {
+  if (!("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function" || !currentTrack) return;
+  const now = Date.now();
+  if (!force && (now - lastDesktopPosSyncAt) < 5000) return;
+  const dur = (isFinite(audio.duration) && audio.duration > 0)
+    ? audio.duration
+    : (isFinite(currentTrack.duration_sec) && currentTrack.duration_sec > 0 ? Number(currentTrack.duration_sec) : 0);
+  if (!(dur > 0)) return;
+  const pos = Math.max(0, Math.min(dur, isFinite(audio.currentTime) ? audio.currentTime : 0));
+  const rate = (isFinite(audio.playbackRate) && audio.playbackRate > 0) ? audio.playbackRate : 1.0;
+  try {
+    navigator.mediaSession.setPositionState({ duration: dur, playbackRate: rate, position: pos });
+    lastDesktopPosSyncAt = now;
+  } catch (_) {}
+}
+
+function updateDesktopMediaSession(track) {
+  if (!("mediaSession" in navigator) || !track) return;
+  const artwork = (!track.is_generated && !track.is_favorite && track.id != null)
+    ? [
+        { src: `${API}/api/artwork/${encodeURIComponent(track.id)}`, sizes: "512x512" },
+        { src: `${API}/icons/icon-512.png`, sizes: "512x512", type: "image/png" },
+      ]
+    : [{ src: `${API}/icons/icon-512.png`, sizes: "512x512", type: "image/png" }];
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title || "Untitled",
+      artist: track.artist || "NeedleDrop",
+      album: track.album || (track.is_generated ? "NeedleDrop AI" : "NeedleDrop"),
+      artwork,
+    });
+    navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
+  } catch (_) {}
+  updateDesktopPositionState(true);
+}
+
+if ("mediaSession" in navigator) {
+  const safeSet = (name, fn) => {
+    try { navigator.mediaSession.setActionHandler(name, fn); } catch (_) {}
+  };
+  safeSet("play", () => {
+    if (!currentTrack) ensureQueueAndPlay();
+    else { ensureAudioGraph(); audio.play().catch(() => {}); }
+  });
+  safeSet("pause", () => audio.pause());
+  safeSet("stop", () => {
+    audio.pause();
+    audio.currentTime = 0;
+    clockEl.textContent = "00:00";
+    updateDesktopMediaSession(currentTrack);
+  });
+  safeSet("nexttrack", () => playNext(false));
+  safeSet("previoustrack", () => playPrev());
+  safeSet("seekto", (details) => {
+    if (!details || !isFinite(details.seekTime) || !isFinite(audio.duration) || audio.duration <= 0) return;
+    audio.currentTime = Math.max(0, Math.min(audio.duration, details.seekTime));
+    updateDesktopPositionState(true);
+  });
+}
+
+audio.addEventListener("play", () => {
+  startSpectrum();
+  updateDesktopMediaSession(currentTrack);
+});
+audio.addEventListener("playing", () => updateDesktopMediaSession(currentTrack));
+audio.addEventListener("pause", () => updateDesktopMediaSession(currentTrack));
+audio.addEventListener("loadedmetadata", () => updateDesktopPositionState(true));
+audio.addEventListener("durationchange", () => updateDesktopPositionState(true));
+audio.addEventListener("seeked", () => updateDesktopPositionState(true));
+audio.addEventListener("ratechange", () => updateDesktopPositionState(true));
+audio.addEventListener("timeupdate", () => updateDesktopPositionState(false));
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stopSpectrum();
   else if (!audio.paused) startSpectrum();

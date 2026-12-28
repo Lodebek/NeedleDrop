@@ -18,6 +18,7 @@ NeedleDrop itself is released under the **MIT License** (see [LICENSE](LICENSE))
 | **PyAV (`av`)** | https://github.com/PyAV-Org/PyAV | **BSD-3-Clause** | Audio decoding/resampling in `indexer/embed_clap.py`, read-only metadata fallback in `indexer/scan_metadata.py`, read-only mobile 160 kbps MP3 transcoding in `server/transcode.py`, and phone voice upload decoding in `server/app.py` (bundles FFmpeg libs, no system `ffmpeg` needed). |
 | **tinytag** | https://github.com/tinytag/tinytag | **MIT** | Read-only audio tag and stream property extraction in `indexer/scan_metadata.py`. |
 | **segno** | https://github.com/heuer/segno | **BSD-3-Clause** | Pure-Python inline SVG QR code generation for single-use phone pairing. |
+| **cryptography** | https://github.com/pyca/cryptography | **Apache-2.0 / BSD-3-Clause** | Amazon Alexa webhook X.509 certificate chain and RSA signature verification (`server/alexa.py`). |
 | **Ollama** | https://ollama.com | **MIT** | Local LLM runtime powering `server/dj_brain.py` (default: `qwen2.5:3b`). |
 
 ## Inspiration & Design References

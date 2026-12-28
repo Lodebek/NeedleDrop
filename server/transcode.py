@@ -10,12 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PASSTHROUGH_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".opus"}
+ALEXA_PASSTHROUGH_EXTS = {".mp3", ".m4a", ".aac"}
 
 _locks_guard = threading.Lock()
 _track_locks: dict[str, threading.Lock] = {}
 _prefetch_guard = threading.Lock()
 _prefetch_pending: set[str] = set()
-_prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nd-prefetch")
+_prefetch_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nd-prefetch")
 
 
 def _safe_cache_key(track_id: int | str) -> str:
@@ -46,6 +47,22 @@ def _prune_cache(cache_path: Path, max_files: int) -> None:
         pass
 
 
+def is_mobile_audio_cached(
+    track_id: int | str,
+    src_ext: str,
+    cache_dir: str = "data/transcode_cache",
+    passthrough_exts: set[str] | None = None,
+) -> bool:
+    """Return True if source extension passes through directly or cached MP3 exists and is non-empty."""
+    ext = (src_ext or "").lower()
+    allowed = passthrough_exts if passthrough_exts is not None else PASSTHROUGH_EXTS
+    if ext in allowed:
+        return True
+    key = _safe_cache_key(track_id)
+    dst = Path(cache_dir) / f"{key}_160k.mp3"
+    return dst.is_file() and dst.stat().st_size > 0
+
+
 def get_mobile_audio_path(
     track_id: int | str,
     src_path: str,
@@ -53,10 +70,12 @@ def get_mobile_audio_path(
     cache_dir: str = "data/transcode_cache",
     max_files: int = 25,
     bitrate: int = 160_000,
+    passthrough_exts: set[str] | None = None,
 ) -> tuple[str, str]:
     """Return a cellular-friendly MP3 path for lossless/large files, strictly read-only on source."""
     ext = (src_ext or "").lower()
-    if ext in PASSTHROUGH_EXTS:
+    allowed = passthrough_exts if passthrough_exts is not None else PASSTHROUGH_EXTS
+    if ext in allowed:
         return src_path, ext
 
     cache_path = Path(cache_dir)
@@ -128,10 +147,12 @@ def prefetch_mobile_audio(
     cache_dir: str = "data/transcode_cache",
     max_files: int = 25,
     bitrate: int = 160_000,
+    passthrough_exts: set[str] | None = None,
 ) -> bool:
     """Queue background FLAC/WAV -> 160k MP3 transcode if not already cached. Returns True if queued."""
     ext = (src_ext or "").lower()
-    if ext in PASSTHROUGH_EXTS or not os.path.isfile(src_path):
+    allowed = passthrough_exts if passthrough_exts is not None else PASSTHROUGH_EXTS
+    if ext in allowed or not os.path.isfile(src_path):
         return False
     key = _safe_cache_key(track_id)
     dst = Path(cache_dir) / f"{key}_160k.mp3"
@@ -151,6 +172,7 @@ def prefetch_mobile_audio(
                 cache_dir=cache_dir,
                 max_files=max_files,
                 bitrate=bitrate,
+                passthrough_exts=allowed,
             )
         finally:
             with _prefetch_guard:

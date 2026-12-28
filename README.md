@@ -25,7 +25,9 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
   - Read-only **`160 kbps` MP3** mobile transcoding (with **`HI-FI`** toggle) and bounded 25-file LRU disk cache.
   - Background next-track pre-transcoding + **dual-`<audio>` pre-buffering** for near-gapless playback.
   - Fast **stall watchdog** (`4.5s` start / `7s` mid-track) with 2 automatic cache-busted retries, auto-skip, and issue logging (`data/playback_issues.jsonl`), plus a live LCD status pill (`● PLAYING`, `◐ BUFFERING…`, `↻ RETRYING`, `❚❚ PAUSED`).
-  - Push-to-talk **Voice Request**, Lock Screen `MediaSession` controls, **8 audio-archetype Moods** (`Gym`, `Driving`, `Morning`, `Focus`, `Chill`, `Upbeat`, `Acoustic`, `Late Night`) + Decades + **`🎲 FREEFORM`** escape, non-interrupting **Lock Artist**, flat `QUEUE | ARTISTS | GENRES | ★ FAVS` tabs, and 7-day `localStorage` playback resume.
+  - Push-to-talk **Voice Request**, full **Bluetooth AVRCP / Lock Screen `MediaSession`** metadata (real embedded/folder album art via `/api/artwork/{id}`, live elapsed/total progress via `setPositionState`, and steering-wheel transport controls — also enabled on the Electron desktop deck), **8 audio-archetype Moods** (`Gym`, `Driving`, `Morning`, `Focus`, `Chill`, `Upbeat`, `Acoustic`, `Late Night`) + Decades + **`🎲 FREEFORM`** escape, non-interrupting **Lock Artist**, flat `QUEUE | ARTISTS | GENRES | ★ FAVS` tabs, and 7-day `localStorage` playback resume.
+- **Per-device session isolation (`~0` extra RAM):** Every phone/browser (`nd_client_id`), desktop (`desktop`), and Amazon Echo (`deviceId`) automatically gets its own independent artist lock, active mood, Vibe Memory, played history, and AI Radio queue—all sharing the single read-only in-memory CLAP matrix and MP3 cache.
+- **Optional private Amazon Alexa skill (Development Mode):** Ships with a self-hosted `AudioPlayer` webhook (`server/alexa.py`) and starter interaction model (`docs/alexa_interaction_model.json`) so you can run your own private Development-Mode skill in your own Amazon Developer Console (no store submission or certification needed). Locked strictly to your own `NEEDLEDROP_ALEXA_SKILL_ID` in `.env` with full Amazon X.509 cert-chain/RSA verification, short-lived HMAC-signed MP3 & artwork URLs, non-blocking background FLAC→MP3 transcoding, and all 11 direct AudioPlayer voice controls (`next`, `previous`, `pause`, `stop`, `resume`, `start over`, `repeat`, `loop on/off`, `shuffle`, `shuffle off`).
 - **Zero-port-forwarding remote access & QR pairing:** Binds strictly to `127.0.0.1:8787` (works behind **Tailscale Serve/Funnel** or **Cloudflare Tunnel** with zero open router or firewall ports). Click **`PHONE`** on the desktop deck for a single-use 15-minute QR code or invite link that issues a 30-day `HttpOnly; SameSite=Lax; Secure` HMAC session cookie, protected by login/`/api/generate` rate limits and WebSocket auth.
 - **24/7 Low-Memory Architecture (`~1 GB` idle commit):** Runs `faster-whisper` and CPU `CLAP` text encoding inside an idle-reaped subprocess (`server/ml_worker.py`, default 300s idle exit), auto-starts/auto-sleeps ACE-Step 1.5 on demand (default 600s idle), caps BLAS/OpenMP threads, applies an RMS silence gate to Vosk, pauses/throttles the desktop spectrum analyzer when idle or hidden, and verifies budgets via `scripts/check_footprint.py`.
 - **Windows WASAPI auto-ducking:** Detects active external audio sessions (`chrome.exe`, calls, games), fades NeedleDrop out and pauses automatically, then fades gently back in after a configurable quiet delay.
@@ -63,9 +65,10 @@ NeedleDrop treats local music and local AI as one cohesive desktop product:
 flowchart LR
     Deck["Electron Winamp-style Deck\n(desktop/)"] <-->|HTTP 206 / WS| API["FastAPI Backend\n(127.0.0.1:8787)"]
     Car["Mobile / Car PWA (/car)\nDual-Audio + Watchdog"] <-->|HTTPS Proxy| Auth["auth.py\nQR Pairing & HMAC Cookie"]
+    Alexa["Amazon Echo\n(Private Dev Skill)"] <-->|HTTPS /alexa| API
     Auth <--> API
     API --> Transcode["transcode.py\n160k MP3 + Prefetch"]
-    API --> Sonic["CLAP Sonic Engine +\nVibe Memory (CPU)"]
+    API --> Sonic["CLAP Sonic Engine +\nPer-Device Vibe Memory"]
     API --> Brain["DJ Brain\nFast-Paths + Ollama"]
     API --> Duck["WASAPI Auto-Duck\n(pycaw)"]
     API --> Keys["WH_KEYBOARD_LL\nPress-Any-Key Hook"]
@@ -171,6 +174,23 @@ To verify memory and CPU budgets anytime:
 ```powershell
 .venv\Scripts\python.exe scripts/check_footprint.py --require-acestep-asleep
 ```
+
+### 8. Optional Private Amazon Alexa Skill (Development Mode)
+Because personal music libraries cannot become Amazon's native default music provider without a commercial Music Skill API partnership, NeedleDrop supports a **private self-hosted Custom `AudioPlayer` skill** in **Development Mode** (`$0`, no certification or store submission required; stays active on every Echo signed into your own Amazon account):
+
+1. Expose `/alexa` on **HTTPS port `443`** with a CA-trusted certificate (Amazon rejects custom ports like `:8443`). Example using Tailscale Funnel:
+   ```powershell
+   tailscale funnel --bg --https=443 --set-path=/alexa http://127.0.0.1:8787/alexa
+   ```
+2. In the [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask), click **Create Skill** → name it `NeedleDrop` → **Other** → **Custom** → **Provision your own** → **Start from Scratch**.
+3. Under **Interfaces**, toggle **Audio Player** **ON** and save.
+4. Under **Interaction Model → JSON Editor**, drag-and-drop [docs/alexa_interaction_model.json](docs/alexa_interaction_model.json), then click **Save** → **Build skill**.
+5. Under **Endpoint**, choose **HTTPS**, set **Default Region** to `https://your-host.example.com/alexa/webhook`, select *"My development endpoint has a certificate from a trusted certificate authority"*, and save.
+6. Add your private Skill ID to your gitignored `.env` and restart NeedleDrop:
+   ```env
+   NEEDLEDROP_ALEXA_SKILL_ID=amzn1.ask.skill.<your-skill-id>
+   ```
+7. On the **Test** tab, switch testing from **Off** → **Development**, then say **"Alexa, open needle drop"** (or **"Alexa, tell needle drop to play ..."**). Each Echo device gets its own isolated queue, artist lock, mood, and Vibe Memory automatically.
 
 ---
 

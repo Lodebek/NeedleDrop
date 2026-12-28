@@ -313,6 +313,7 @@ let wsBackoffMs = 2000;
 let ws = null;
 let pendingResumeTime = 0;
 let lastStateSaveAt = 0;
+let lastPositionSyncAt = 0;
 let recorder = null;
 let recChunks = [];
 let recTimer = null;
@@ -444,6 +445,7 @@ function restoreLocalPlaybackState() {
     syncLockArtistBtn();
     syncPlayBtn();
     renderList();
+    updateMediaSession(current);
     toast("Picked up where you left off — tap ▶ PLAY.");
     return true;
   } catch (_) {
@@ -696,23 +698,69 @@ async function pollGeneratorState() {
   } catch (_) {}
 }
 
+function updateMediaPositionState(force = false) {
+  if (!("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function" || !current) return;
+  const now = Date.now();
+  if (!force && (now - lastPositionSyncAt) < 5000) return;
+  const dur = (isFinite(activeAudio.duration) && activeAudio.duration > 0)
+    ? activeAudio.duration
+    : (current && isFinite(current.duration_sec) && current.duration_sec > 0 ? Number(current.duration_sec) : 0);
+  if (!(dur > 0)) return;
+  const rawPos = (!activeAudio.src && pendingResumeTime > 0)
+    ? pendingResumeTime
+    : (isFinite(activeAudio.currentTime) ? activeAudio.currentTime : 0);
+  const pos = Math.max(0, Math.min(dur, rawPos));
+  const rate = (isFinite(activeAudio.playbackRate) && activeAudio.playbackRate > 0) ? activeAudio.playbackRate : 1.0;
+  try {
+    navigator.mediaSession.setPositionState({ duration: dur, playbackRate: rate, position: pos });
+    lastPositionSyncAt = now;
+  } catch (_) {}
+}
+
+function clearMediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  try { navigator.mediaSession.metadata = null; } catch (_) {}
+  try { navigator.mediaSession.playbackState = "none"; } catch (_) {}
+  try {
+    if (typeof navigator.mediaSession.setPositionState === "function") {
+      navigator.mediaSession.setPositionState();
+    }
+  } catch (_) {}
+}
+
 function updateMediaSession(t) {
   if (!("mediaSession" in navigator) || !t) return;
+  const origin = (location && location.origin) ? location.origin : "";
+  const artwork = (!t.is_generated && !t.is_favorite && t.id != null)
+    ? [
+        { src: `${origin}/api/artwork/${encodeURIComponent(t.id)}`, sizes: "512x512" },
+        { src: `${origin}/icons/icon-512.png`, sizes: "512x512", type: "image/png" },
+      ]
+    : [
+        { src: `${origin}/icons/icon-512.png`, sizes: "512x512", type: "image/png" },
+        { src: `${origin}/icons/icon-192.png`, sizes: "192x192", type: "image/png" },
+      ];
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title || "Untitled",
       artist: t.artist || "NeedleDrop",
-      album: t.album || "NeedleDrop Car",
+      album: t.album || (t.is_generated ? "NeedleDrop AI" : "NeedleDrop"),
+      artwork,
     });
     navigator.mediaSession.playbackState = activeAudio.paused ? "paused" : "playing";
   } catch (_) {}
+  updateMediaPositionState(true);
 }
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
+    headers: {
+      "Content-Type": "application/json",
+      "X-NeedleDrop-Client": clientId,
+      ...(opts.headers || {}),
+    },
   });
   if (res.status === 401) {
     showAuth("Session expired — scan QR from your PC.");
@@ -967,7 +1015,10 @@ async function loadGenresBrowse() {
 async function playTrack(t, pushHist = false) {
   if (!t) return;
   primeStandbyAudio();
-  if (pushHist && current) history.push(current);
+  if (pushHist && current) {
+    history.push(current);
+    if (history.length > 100) history.shift();
+  }
   current = t;
   userPaused = false;
   pendingResumeTime = 0;
@@ -1277,9 +1328,11 @@ function connectWs() {
         if (m.generator) syncGeneratorState(m.generator);
         if (m.vibe_mode) { vibeMode = m.vibe_mode; syncModeBtn(); }
       } else if (m.type === "mode" && m.mode) {
+        if (m.client_id && m.client_id !== clientId) return;
         vibeMode = m.mode;
         syncModeBtn();
       } else if (m.type === "artist_lock") {
+        if (m.client_id && m.client_id !== clientId) return;
         lockedArtist = m.locked_artist || null;
         if (m.vibe_mode) vibeMode = m.vibe_mode;
         if (m.session_label) sessionMeta.textContent = m.session_label;
@@ -1436,6 +1489,22 @@ function bindAudioEvents(el) {
     if (el !== activeAudio) return;
     recoverOrSkipCurrent("media_error");
   });
+  el.addEventListener("loadedmetadata", () => {
+    if (el !== activeAudio) return;
+    updateMediaPositionState(true);
+  });
+  el.addEventListener("durationchange", () => {
+    if (el !== activeAudio) return;
+    updateMediaPositionState(true);
+  });
+  el.addEventListener("seeked", () => {
+    if (el !== activeAudio) return;
+    updateMediaPositionState(true);
+  });
+  el.addEventListener("ratechange", () => {
+    if (el !== activeAudio) return;
+    updateMediaPositionState(true);
+  });
   el.addEventListener("timeupdate", () => {
     if (el !== activeAudio) return;
     timeCur.textContent = fmtTime(el.currentTime);
@@ -1443,6 +1512,7 @@ function bindAudioEvents(el) {
       timeDur.textContent = fmtTime(el.duration);
       seekBar.value = String((el.currentTime / el.duration) * 100);
     }
+    updateMediaPositionState(false);
     saveLocalPlaybackState(false);
   });
   el.addEventListener("ended", () => {
@@ -1475,6 +1545,7 @@ seekBar.oninput = () => {
     activeAudio.currentTime = (Number(seekBar.value) / 100) * activeAudio.duration;
     lastProgressTime = activeAudio.currentTime;
     lastProgressAt = Date.now();
+    updateMediaPositionState(true);
   }
 };
 
@@ -1526,7 +1597,13 @@ skipBtn.onclick = () => {
 starBtn.onclick = starTrack;
 prevBtn.onclick = () => {
   primeStandbyAudio();
-  if (activeAudio.currentTime > 4) { activeAudio.currentTime = 0; return; }
+  if (activeAudio.currentTime > 4) {
+    activeAudio.currentTime = 0;
+    lastProgressTime = 0;
+    lastProgressAt = Date.now();
+    updateMediaPositionState(true);
+    return;
+  }
   if (history.length) playTrack(history.pop(), false);
 };
 riffBtn.onclick = async () => {
@@ -1585,6 +1662,7 @@ signOutLink.onclick = async () => {
   await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
   userPaused = true;
   activeAudio.pause();
+  clearMediaSession();
   showAuth("Signed out. Scan QR from your PC to reconnect.");
 };
 freeformBtn.onclick = () => startFreeform();
@@ -1638,12 +1716,57 @@ if ("serviceWorker" in navigator) {
 }
 
 if ("mediaSession" in navigator) {
-  try {
-    navigator.mediaSession.setActionHandler("play", () => { userPaused = false; activeAudio.play().catch(() => {}); });
-    navigator.mediaSession.setActionHandler("pause", () => { userPaused = true; activeAudio.pause(); setPlayState("paused", "❚❚ PAUSED"); });
-    navigator.mediaSession.setActionHandler("nexttrack", () => skipTrack("skip_early"));
-    navigator.mediaSession.setActionHandler("previoustrack", () => prevBtn.click());
-  } catch (_) {}
+  const safeSetAction = (name, fn) => {
+    try { navigator.mediaSession.setActionHandler(name, fn); } catch (_) {}
+  };
+  safeSetAction("play", () => {
+    if (activeAudio.paused) playBtn.onclick();
+  });
+  safeSetAction("pause", () => {
+    if (!activeAudio.paused) playBtn.onclick();
+  });
+  safeSetAction("stop", () => {
+    userPaused = true;
+    activeAudio.pause();
+    try { activeAudio.currentTime = 0; } catch (_) {}
+    setPlayState("paused", "❚❚ PAUSED");
+    updateMediaSession(current);
+  });
+  safeSetAction("nexttrack", () => skipTrack(activeAudio.currentTime < 20 ? "skip_early" : "skip_mid"));
+  safeSetAction("previoustrack", () => prevBtn.click());
+  safeSetAction("seekto", (details) => {
+    if (!details || !isFinite(details.seekTime)) return;
+    const dur = (isFinite(activeAudio.duration) && activeAudio.duration > 0)
+      ? activeAudio.duration
+      : (current && isFinite(current.duration_sec) && current.duration_sec > 0 ? Number(current.duration_sec) : 0);
+    if (!(dur > 0)) return;
+    const target = Math.max(0, Math.min(dur, details.seekTime));
+    if (details.fastSeek && typeof activeAudio.fastSeek === "function") activeAudio.fastSeek(target);
+    else activeAudio.currentTime = target;
+    lastProgressTime = target;
+    lastProgressAt = Date.now();
+    updateMediaPositionState(true);
+  });
+  safeSetAction("seekbackward", (details) => {
+    const offset = (details && isFinite(details.seekOffset) && details.seekOffset > 0) ? details.seekOffset : 10;
+    const target = Math.max(0, (isFinite(activeAudio.currentTime) ? activeAudio.currentTime : 0) - offset);
+    activeAudio.currentTime = target;
+    lastProgressTime = target;
+    lastProgressAt = Date.now();
+    updateMediaPositionState(true);
+  });
+  safeSetAction("seekforward", (details) => {
+    const dur = (isFinite(activeAudio.duration) && activeAudio.duration > 0)
+      ? activeAudio.duration
+      : (current && isFinite(current.duration_sec) && current.duration_sec > 0 ? Number(current.duration_sec) : 0);
+    if (!(dur > 0)) return;
+    const offset = (details && isFinite(details.seekOffset) && details.seekOffset > 0) ? details.seekOffset : 10;
+    const target = Math.min(dur, (isFinite(activeAudio.currentTime) ? activeAudio.currentTime : 0) + offset);
+    activeAudio.currentTime = target;
+    lastProgressTime = target;
+    lastProgressAt = Date.now();
+    updateMediaPositionState(true);
+  });
 }
 
 async function bootPlayer() {

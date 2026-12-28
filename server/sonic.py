@@ -269,6 +269,79 @@ def _maybe_expand_with_openrouter(text: str) -> str | None:
         return None
 
 
+MAX_SESSIONS = 64
+
+
+def _norm_client_id(client_id: str | None) -> str:
+    raw = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(client_id or "").strip())[:64]
+    return raw or "desktop"
+
+
+class ClientSession:
+    """Lightweight per-device DJ state (shares the read-only CLAP matrix across clients)."""
+
+    def __init__(self) -> None:
+        self.session_vec: np.ndarray | None = None
+        self.session_label: str | None = None
+        self.session_context: str = "freeform"
+        self.active_mood: str | None = None
+        self.locked_artist: str | None = None
+        self.vibe_mode: str = "drift"  # "drift" | "lock" | "explore"
+        self.vibe_memory: dict[str, np.ndarray] = {}
+        self.recent_ids: deque[int] = deque(maxlen=120)
+        self.recent_artists: deque[str] = deque(maxlen=4)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_vec": [round(float(x), 5) for x in self.session_vec.tolist()] if self.session_vec is not None else None,
+            "session_label": self.session_label,
+            "session_context": self.session_context,
+            "locked_artist": self.locked_artist,
+            "vibe_mode": self.vibe_mode,
+            "active_mood": self.active_mood,
+            "recent_ids": list(self.recent_ids),
+            "recent_artists": list(self.recent_artists),
+            "vibe_memory": {
+                k: [round(float(x), 5) for x in v.tolist()]
+                for k, v in self.vibe_memory.items()
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ClientSession":
+        sess = cls()
+        if not isinstance(data, dict):
+            return sess
+        sv = data.get("session_vec")
+        if isinstance(sv, list) and len(sv) == 512:
+            sess.session_vec = _norm(np.asarray(sv, dtype=np.float32))
+        if isinstance(data.get("session_label"), str) or data.get("session_label") is None:
+            sess.session_label = data.get("session_label")
+        if isinstance(data.get("session_context"), str) and data.get("session_context"):
+            sess.session_context = data["session_context"]
+        la = data.get("locked_artist")
+        sess.locked_artist = la if isinstance(la, str) and la.strip() else None
+        vm = str(data.get("vibe_mode") or "drift").lower()
+        if vm in {"drift", "lock", "explore"}:
+            sess.vibe_mode = vm
+        am = data.get("active_mood")
+        sess.active_mood = am if isinstance(am, str) and am.strip() else None
+        rids = data.get("recent_ids")
+        if isinstance(rids, list):
+            sess.recent_ids = deque((int(x) for x in rids[-120:] if x is not None), maxlen=120)
+        rarts = data.get("recent_artists")
+        if isinstance(rarts, list):
+            sess.recent_artists = deque((str(x) for x in rarts[-4:] if x), maxlen=4)
+        mem_raw = data.get("vibe_memory")
+        if isinstance(mem_raw, dict):
+            restored: dict[str, np.ndarray] = {}
+            for k, v in list(mem_raw.items())[-32:]:
+                if isinstance(k, str) and isinstance(v, list) and len(v) == 512:
+                    restored[k] = _norm(np.asarray(v, dtype=np.float32))
+            sess.vibe_memory = restored
+        return sess
+
+
 class SonicEngine:
     """Manages in-memory CLAP embeddings, CPU text encoding, deduplication, and skip-driven vibe steering."""
 
@@ -303,15 +376,7 @@ class SonicEngine:
         self.total_tracks: int = 0
 
         self.session_id: str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        self.session_vec: np.ndarray | None = None
-        self.session_label: str | None = None
-        self.session_context: str = "freeform"
-        self.active_mood: str | None = None
-        self.locked_artist: str | None = None
-        self.vibe_mode: str = "drift"  # "drift" | "lock" | "explore"
-        self.vibe_memory: dict[str, np.ndarray] = {}
-        self.recent_ids: deque[int] = deque(maxlen=120)
-        self.recent_artists: deque[str] = deque(maxlen=4)
+        self._sessions: dict[str, ClientSession] = {"desktop": ClientSession()}
         self.banned_ids: set[int] = set()
         self.rng = np.random.default_rng()
 
@@ -319,19 +384,114 @@ class SonicEngine:
         self.reload_if_grown(force=True)
         self._load_state()
 
-    def _remember_context_vec_locked(self, ctx_key: str, vec: np.ndarray | None) -> None:
+    def _get_session_locked(self, client_id: str | None = None) -> ClientSession:
+        cid = _norm_client_id(client_id)
+        sess = self._sessions.get(cid)
+        if sess is not None:
+            # Refresh MRU position
+            self._sessions.pop(cid, None)
+            self._sessions[cid] = sess
+            return sess
+        sess = ClientSession()
+        self._sessions[cid] = sess
+        while len(self._sessions) > MAX_SESSIONS:
+            victim = next((k for k in self._sessions if k != "desktop"), None)
+            if victim is None:
+                break
+            self._sessions.pop(victim, None)
+        return sess
+
+    @property
+    def session_vec(self) -> np.ndarray | None:
+        return self._get_session_locked("desktop").session_vec
+
+    @session_vec.setter
+    def session_vec(self, val: np.ndarray | None) -> None:
+        self._get_session_locked("desktop").session_vec = val
+
+    @property
+    def session_label(self) -> str | None:
+        return self._get_session_locked("desktop").session_label
+
+    @session_label.setter
+    def session_label(self, val: str | None) -> None:
+        self._get_session_locked("desktop").session_label = val
+
+    @property
+    def session_context(self) -> str:
+        return self._get_session_locked("desktop").session_context
+
+    @session_context.setter
+    def session_context(self, val: str) -> None:
+        self._get_session_locked("desktop").session_context = val
+
+    @property
+    def active_mood(self) -> str | None:
+        return self._get_session_locked("desktop").active_mood
+
+    @active_mood.setter
+    def active_mood(self, val: str | None) -> None:
+        self._get_session_locked("desktop").active_mood = val
+
+    @property
+    def locked_artist(self) -> str | None:
+        return self._get_session_locked("desktop").locked_artist
+
+    @locked_artist.setter
+    def locked_artist(self, val: str | None) -> None:
+        self._get_session_locked("desktop").locked_artist = val
+
+    @property
+    def vibe_mode(self) -> str:
+        return self._get_session_locked("desktop").vibe_mode
+
+    @vibe_mode.setter
+    def vibe_mode(self, val: str) -> None:
+        self._get_session_locked("desktop").vibe_mode = val
+
+    @property
+    def vibe_memory(self) -> dict[str, np.ndarray]:
+        return self._get_session_locked("desktop").vibe_memory
+
+    @vibe_memory.setter
+    def vibe_memory(self, val: dict[str, np.ndarray]) -> None:
+        self._get_session_locked("desktop").vibe_memory = val
+
+    @property
+    def recent_ids(self) -> deque[int]:
+        return self._get_session_locked("desktop").recent_ids
+
+    @recent_ids.setter
+    def recent_ids(self, val: deque[int]) -> None:
+        self._get_session_locked("desktop").recent_ids = val
+
+    @property
+    def recent_artists(self) -> deque[str]:
+        return self._get_session_locked("desktop").recent_artists
+
+    @recent_artists.setter
+    def recent_artists(self, val: deque[str]) -> None:
+        self._get_session_locked("desktop").recent_artists = val
+
+    def _remember_context_vec_locked(
+        self, ctx_key: str, vec: np.ndarray | None, sess: ClientSession | None = None
+    ) -> None:
         if not ctx_key or vec is None:
             return
+        s = sess if sess is not None else self._get_session_locked("desktop")
         nv = _norm(vec.astype(np.float32))
-        if ctx_key in self.vibe_memory:
-            self.vibe_memory.pop(ctx_key, None)
-        self.vibe_memory[ctx_key] = nv
-        while len(self.vibe_memory) > 32:
-            oldest_key = next(iter(self.vibe_memory))
-            self.vibe_memory.pop(oldest_key, None)
+        if ctx_key in s.vibe_memory:
+            s.vibe_memory.pop(ctx_key, None)
+        s.vibe_memory[ctx_key] = nv
+        while len(s.vibe_memory) > 32:
+            oldest_key = next(iter(s.vibe_memory))
+            s.vibe_memory.pop(oldest_key, None)
 
-    def _blend_with_memory_locked(self, ctx_key: str, base_vec: np.ndarray) -> tuple[np.ndarray, bool]:
-        mem = self.vibe_memory.get(ctx_key)
+    def _blend_with_memory_locked(
+        self, ctx_key: str, base_vec: np.ndarray, sess: ClientSession | None = None
+    ) -> tuple[np.ndarray, bool]:
+        s = sess if sess is not None else self._get_session_locked("desktop")
+        mem = s.vibe_memory.get(ctx_key)
         if mem is None or mem.shape != base_vec.shape:
             return _norm(base_vec), False
         return _norm(0.70 * mem + 0.30 * base_vec), True
@@ -344,33 +504,17 @@ class SonicEngine:
             if not isinstance(data, dict):
                 return
             with self._lock:
-                sv = data.get("session_vec")
-                if isinstance(sv, list) and len(sv) == 512:
-                    self.session_vec = _norm(np.asarray(sv, dtype=np.float32))
-                if isinstance(data.get("session_label"), str) or data.get("session_label") is None:
-                    self.session_label = data.get("session_label")
-                if isinstance(data.get("session_context"), str) and data.get("session_context"):
-                    self.session_context = data["session_context"]
-                la = data.get("locked_artist")
-                self.locked_artist = la if isinstance(la, str) and la.strip() else None
-                vm = str(data.get("vibe_mode") or "drift").lower()
-                if vm in {"drift", "lock", "explore"}:
-                    self.vibe_mode = vm
-                am = data.get("active_mood")
-                self.active_mood = am if isinstance(am, str) and am.strip() else None
-                rids = data.get("recent_ids")
-                if isinstance(rids, list):
-                    self.recent_ids = deque((int(x) for x in rids[-120:] if x is not None), maxlen=120)
-                rarts = data.get("recent_artists")
-                if isinstance(rarts, list):
-                    self.recent_artists = deque((str(x) for x in rarts[-4:] if x), maxlen=4)
-                mem_raw = data.get("vibe_memory")
-                if isinstance(mem_raw, dict):
-                    restored: dict[str, np.ndarray] = {}
-                    for k, v in list(mem_raw.items())[-32:]:
-                        if isinstance(k, str) and isinstance(v, list) and len(v) == 512:
-                            restored[k] = _norm(np.asarray(v, dtype=np.float32))
-                    self.vibe_memory = restored
+                if isinstance(data.get("sessions"), dict):
+                    loaded: dict[str, ClientSession] = {}
+                    for raw_cid, sdata in list(data["sessions"].items())[-MAX_SESSIONS:]:
+                        if isinstance(raw_cid, str) and isinstance(sdata, dict):
+                            loaded[_norm_client_id(raw_cid)] = ClientSession.from_dict(sdata)
+                    if "desktop" not in loaded:
+                        loaded["desktop"] = ClientSession()
+                    self._sessions = loaded
+                else:
+                    # Migrate legacy v1 flat session_state.json into "desktop"
+                    self._sessions = {"desktop": ClientSession.from_dict(data)}
         except Exception:  # noqa: BLE001
             pass
 
@@ -378,18 +522,8 @@ class SonicEngine:
         try:
             with self._lock:
                 payload = {
-                    "session_vec": [round(float(x), 5) for x in self.session_vec.tolist()] if self.session_vec is not None else None,
-                    "session_label": self.session_label,
-                    "session_context": self.session_context,
-                    "locked_artist": self.locked_artist,
-                    "vibe_mode": self.vibe_mode,
-                    "active_mood": self.active_mood,
-                    "recent_ids": list(self.recent_ids),
-                    "recent_artists": list(self.recent_artists),
-                    "vibe_memory": {
-                        k: [round(float(x), 5) for x in v.tolist()]
-                        for k, v in self.vibe_memory.items()
-                    },
+                    "version": 2,
+                    "sessions": {cid: s.to_dict() for cid, s in self._sessions.items()},
                 }
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(".json.tmp")
@@ -397,6 +531,18 @@ class SonicEngine:
             os.replace(tmp, self.state_path)
         except Exception:  # noqa: BLE001
             pass
+
+    def get_session_info(self, client_id: str = "desktop") -> dict[str, Any]:
+        with self._lock:
+            sess = self._get_session_locked(client_id)
+            return {
+                "client_id": _norm_client_id(client_id),
+                "locked_artist": sess.locked_artist,
+                "active_mood": sess.active_mood,
+                "vibe_mode": sess.vibe_mode,
+                "session_label": sess.session_label,
+                "session_active": sess.session_vec is not None,
+            }
 
     def _load_banned(self) -> None:
         conn = connect_db(self.db_path)
@@ -536,7 +682,7 @@ class SonicEngine:
             feats = _extract_feature_tensor(model.get_text_features(**inputs))
         return _norm(feats[0].float().cpu().numpy())
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self, client_id: str = "desktop") -> dict[str, Any]:
         self.reload_if_grown()
         progress: dict[str, Any] = {}
         if self.progress_path.exists():
@@ -545,25 +691,28 @@ class SonicEngine:
             except Exception:  # noqa: BLE001
                 progress = {}
         with self._lock:
+            sess = self._get_session_locked(client_id)
             return {
                 "total_tracks": self.total_tracks,
                 "embedded_loaded": self.loaded_count,
                 "unique_canonical": int(self.canonical_mask.sum()),
                 "banned_count": len(self.banned_ids),
-                "vibe_mode": self.vibe_mode,
-                "locked_artist": self.locked_artist,
-                "session_active": self.session_vec is not None,
-                "session_label": self.session_label,
+                "vibe_mode": sess.vibe_mode,
+                "locked_artist": sess.locked_artist,
+                "session_active": sess.session_vec is not None,
+                "session_label": sess.session_label,
+                "active_mood": sess.active_mood,
                 "embed_progress": progress,
             }
 
-    def set_mode(self, mode: str) -> str:
+    def set_mode(self, mode: str, client_id: str = "desktop") -> str:
         m = (mode or "").strip().lower()
         if m not in {"drift", "lock", "explore"}:
             raise ValueError("mode must be one of: drift, lock, explore")
         with self._lock:
-            self.vibe_mode = m
-            out = self.vibe_mode
+            sess = self._get_session_locked(client_id)
+            sess.vibe_mode = m
+            out = sess.vibe_mode
         self._save_state()
         return out
 
@@ -607,7 +756,9 @@ class SonicEngine:
         # Strip trailing mood fluff for artist checks if needed
         return cleaned
 
-    def _bridge_command(self, a_text: str, b_text: str, steps: int = 8) -> dict[str, Any]:
+    def _bridge_command(
+        self, a_text: str, b_text: str, steps: int = 8, client_id: str = "desktop"
+    ) -> dict[str, Any]:
         a_matches = self._find_matching_indices(self._strip_prefix(a_text))
         b_matches = self._find_matching_indices(self._strip_prefix(b_text))
         if not a_matches or not b_matches:
@@ -644,14 +795,17 @@ class SonicEngine:
             results.append(self._format_track(end_idx, 1.0, "Bridge End"))
 
         with self._lock:
-            self.session_vec = _norm(0.5 * va + 0.5 * vb)
-            self.session_label = f"Bridge: {a_text.strip()} → {b_text.strip()}"
+            sess = self._get_session_locked(client_id)
+            sess.session_vec = _norm(0.5 * va + 0.5 * vb)
+            sess.session_label = f"Bridge: {a_text.strip()} → {b_text.strip()}"
+            label = sess.session_label
+        self._save_state()
 
         return {
             "summary": f"Built {len(results)}-track sonic bridge from '{a_text.strip()}' to '{b_text.strip()}'.",
             "tracks": results,
             "session_active": True,
-            "session_label": self.session_label,
+            "session_label": label,
         }
 
     def _in_era(self, year: int | None, year_min: int | None, year_max: int | None, pad: int = 2) -> bool:
@@ -913,6 +1067,7 @@ class SonicEngine:
         mood: str | None = None,
         lock_artist: bool = False,
         count: int = 20,
+        client_id: str = "desktop",
     ) -> dict[str, Any]:
         self.reload_if_grown()
         lim = max(1, min(50, int(count or 20)))
@@ -921,13 +1076,14 @@ class SonicEngine:
             artist_clean = artist.strip()
             indices = self._find_artist_indices([artist_clean])
             if not indices:
+                info = self.get_session_info(client_id)
                 return {
                     "summary": f"No tracks found for '{artist_clean}'.",
                     "tracks": [],
-                    "session_active": self.session_vec is not None,
-                    "session_label": self.session_label,
-                    "locked_artist": self.locked_artist,
-                    "vibe_mode": self.vibe_mode,
+                    "session_active": info["session_active"],
+                    "session_label": info["session_label"],
+                    "locked_artist": info["locked_artist"],
+                    "vibe_mode": info["vibe_mode"],
                 }
             ordered = self._find_preferred_tracks(indices, [], [], year_min, year_max, version_preference="studio")
             primary_artist = self.meta[ordered[0]]["artist"]
@@ -936,12 +1092,16 @@ class SonicEngine:
 
             if lock_artist:
                 with self._lock:
-                    self.locked_artist = primary_artist
-                    self.vibe_mode = "lock"
-                    self.session_vec = centroid
-                    self.session_context = f"artist:{primary_artist.lower()}"
-                    self.active_mood = None
-                    self.session_label = f"🔒 {primary_artist}"
+                    sess = self._get_session_locked(client_id)
+                    sess.locked_artist = primary_artist
+                    sess.vibe_mode = "lock"
+                    sess.session_vec = centroid
+                    sess.session_context = f"artist:{primary_artist.lower()}"
+                    sess.active_mood = None
+                    sess.session_label = f"🔒 {primary_artist}"
+                    s_label = sess.session_label
+                    s_locked = sess.locked_artist
+                    s_mode = sess.vibe_mode
                 self._save_state()
                 tracks = [
                     self._format_track(idx, 1.0, f"Locked: {self.meta[idx]['artist']}")
@@ -951,19 +1111,22 @@ class SonicEngine:
                     "summary": f"Locked strictly to {primary_artist} ({len(ordered)} tracks).",
                     "tracks": tracks,
                     "session_active": True,
-                    "session_label": self.session_label,
-                    "locked_artist": self.locked_artist,
-                    "vibe_mode": self.vibe_mode,
+                    "session_label": s_label,
+                    "locked_artist": s_locked,
+                    "vibe_mode": s_mode,
                 }
 
             with self._lock:
-                self.locked_artist = None
-                if self.vibe_mode == "lock":
-                    self.vibe_mode = "drift"
-                self.session_vec = centroid
-                self.session_context = f"artist:{primary_artist.lower()}"
-                self.active_mood = None
-                self.session_label = primary_artist
+                sess = self._get_session_locked(client_id)
+                sess.locked_artist = None
+                if sess.vibe_mode == "lock":
+                    sess.vibe_mode = "drift"
+                sess.session_vec = centroid
+                sess.session_context = f"artist:{primary_artist.lower()}"
+                sess.active_mood = None
+                sess.session_label = primary_artist
+                s_label = sess.session_label
+                s_mode = sess.vibe_mode
             self._save_state()
             results: list[dict[str, Any]] = []
             seen_ids: set[int] = set()
@@ -983,15 +1146,16 @@ class SonicEngine:
                         year_min=year_min,
                         year_max=year_max,
                         version_preference="studio",
+                        client_id=client_id,
                     )
                 )
             return {
                 "summary": f"Playing {primary_artist} + similar tracks.",
                 "tracks": results,
                 "session_active": True,
-                "session_label": self.session_label,
+                "session_label": s_label,
                 "locked_artist": None,
-                "vibe_mode": self.vibe_mode,
+                "vibe_mode": s_mode,
             }
 
         if (genre and genre.strip()) or year_min is not None or year_max is not None:
@@ -1011,13 +1175,14 @@ class SonicEngine:
                     else:
                         other_pool.append(idx)
             if not studio_pool and not other_pool:
+                info = self.get_session_info(client_id)
                 return {
                     "summary": "No matching tracks found.",
                     "tracks": [],
-                    "session_active": self.session_vec is not None,
-                    "session_label": self.session_label,
-                    "locked_artist": self.locked_artist,
-                    "vibe_mode": self.vibe_mode,
+                    "session_active": info["session_active"],
+                    "session_label": info["session_label"],
+                    "locked_artist": info["locked_artist"],
+                    "vibe_mode": info["vibe_mode"],
                 }
             self.rng.shuffle(studio_pool)
             self.rng.shuffle(other_pool)
@@ -1034,14 +1199,17 @@ class SonicEngine:
                 parts.append(f"{year_min}+")
             label = " • ".join(parts) or "Filtered"
             with self._lock:
-                blended, used_mem = self._blend_with_memory_locked(ctx_key, centroid)
-                self.locked_artist = None
-                if self.vibe_mode == "lock":
-                    self.vibe_mode = "drift"
-                self.session_vec = blended
-                self.session_context = ctx_key
-                self.active_mood = None
-                self.session_label = label
+                sess = self._get_session_locked(client_id)
+                blended, used_mem = self._blend_with_memory_locked(ctx_key, centroid, sess=sess)
+                sess.locked_artist = None
+                if sess.vibe_mode == "lock":
+                    sess.vibe_mode = "drift"
+                sess.session_vec = blended
+                sess.session_context = ctx_key
+                sess.active_mood = None
+                sess.session_label = label
+                s_label = sess.session_label
+                s_mode = sess.vibe_mode
                 if used_mem and pool:
                     scores = (self.mat[pool] @ blended) + self.rng.normal(0.0, 0.025, size=(len(pool),)).astype(np.float32)
                     order = np.argsort(-scores)
@@ -1055,9 +1223,9 @@ class SonicEngine:
                 "summary": f"Playing {label} ({len(pool)} matching tracks){mem_note}.",
                 "tracks": tracks,
                 "session_active": True,
-                "session_label": self.session_label,
+                "session_label": s_label,
                 "locked_artist": None,
-                "vibe_mode": self.vibe_mode,
+                "vibe_mode": s_mode,
             }
 
         if mood and mood.strip():
@@ -1100,14 +1268,17 @@ class SonicEngine:
 
             ctx_key = f"mood:{mkey}"
             with self._lock:
-                blended, used_mem = self._blend_with_memory_locked(ctx_key, qvec)
-                self.locked_artist = None
-                if self.vibe_mode == "lock":
-                    self.vibe_mode = "drift"
-                self.session_vec = blended
-                self.session_context = ctx_key
-                self.active_mood = mkey
-                self.session_label = f"Mood: {nice}"
+                sess = self._get_session_locked(client_id)
+                blended, used_mem = self._blend_with_memory_locked(ctx_key, qvec, sess=sess)
+                sess.locked_artist = None
+                if sess.vibe_mode == "lock":
+                    sess.vibe_mode = "drift"
+                sess.session_vec = blended
+                sess.session_context = ctx_key
+                sess.active_mood = mkey
+                sess.session_label = f"Mood: {nice}"
+                s_label = sess.session_label
+                s_mode = sess.vibe_mode
             self._save_state()
             tracks = self._rank_from_vector(
                 blended,
@@ -1118,33 +1289,36 @@ class SonicEngine:
                 version_preference="studio",
                 boost_genres=boost_genres,
                 penalize_genres=penalize_genres,
+                client_id=client_id,
             )
             mem_note = " (remembered vibe)" if used_mem else ""
             return {
                 "summary": f"Playing {nice} vibe from your library{mem_note}.",
                 "tracks": tracks,
                 "session_active": True,
-                "session_label": self.session_label,
+                "session_label": s_label,
                 "locked_artist": None,
-                "vibe_mode": self.vibe_mode,
+                "vibe_mode": s_mode,
             }
 
+        info = self.get_session_info(client_id)
         return {
             "summary": "Fresh picks from your library.",
-            "tracks": self.next_tracks(lim),
-            "session_active": self.session_vec is not None,
-            "session_label": self.session_label,
-            "locked_artist": self.locked_artist,
-            "vibe_mode": self.vibe_mode,
+            "tracks": self.next_tracks(lim, client_id=client_id),
+            "session_active": info["session_active"],
+            "session_label": info["session_label"],
+            "locked_artist": info["locked_artist"],
+            "vibe_mode": info["vibe_mode"],
         }
 
-    def start_freeform(self, count: int = 20) -> dict[str, Any]:
+    def start_freeform(self, count: int = 20, client_id: str = "desktop") -> dict[str, Any]:
         """Clear all artist/mood/genre locks and start wandering freely from a fresh random track."""
         self.reload_if_grown()
         lim = max(1, min(50, int(count or 20)))
         with self._lock:
-            self.locked_artist = None
-            self.vibe_mode = "drift"
+            sess = self._get_session_locked(client_id)
+            sess.locked_artist = None
+            sess.vibe_mode = "drift"
             if len(self.meta) == 0:
                 return {
                     "summary": "Library is empty.",
@@ -1159,18 +1333,20 @@ class SonicEngine:
                 for i in np.flatnonzero(self.canonical_mask)
                 if self.meta[int(i)]["id"] not in self.banned_ids
             ]
-            fresh = [i for i in valid if self.meta[i]["id"] not in self.recent_ids]
+            fresh = [i for i in valid if self.meta[i]["id"] not in sess.recent_ids]
             pool = fresh if fresh else (valid if valid else [int(i) for i in np.flatnonzero(self.canonical_mask)])
             seed_idx = int(self.rng.choice(pool))
             seed_id = self.meta[seed_idx]["id"]
-            self.session_vec = self.mat[seed_idx].copy()
-            self.session_context = "freeform"
-            self.active_mood = None
-            self.session_label = "Freeform Drift"
-            vec = self.session_vec.copy()
+            sess.session_vec = self.mat[seed_idx].copy()
+            sess.session_context = "freeform"
+            sess.active_mood = None
+            sess.session_label = "Freeform Drift"
+            vec = sess.session_vec.copy()
             first = self._format_track(seed_idx, 1.0, "Freeform")
         self._save_state()
-        rest = self._rank_from_vector(vec, count=max(0, lim - 1), exclude_ids={seed_id}, reason="Freeform Drift")
+        rest = self._rank_from_vector(
+            vec, count=max(0, lim - 1), exclude_ids={seed_id}, reason="Freeform Drift", client_id=client_id
+        )
         return {
             "summary": "Freeform drift across your whole library.",
             "tracks": [first, *rest],
@@ -1180,20 +1356,21 @@ class SonicEngine:
             "vibe_mode": "drift",
         }
 
-    def set_artist_lock(self, artist: str | None) -> dict[str, Any]:
+    def set_artist_lock(self, artist: str | None, client_id: str = "desktop") -> dict[str, Any]:
         if artist and artist.strip():
-            return self.play_filter(artist=artist.strip(), lock_artist=True, count=20)
+            return self.play_filter(artist=artist.strip(), lock_artist=True, count=20, client_id=client_id)
         with self._lock:
-            self.locked_artist = None
-            if self.vibe_mode == "lock":
-                self.vibe_mode = "drift"
-            if self.session_label and self.session_label.startswith("🔒 "):
-                self.session_label = self.session_label[2:].strip()
+            sess = self._get_session_locked(client_id)
+            sess.locked_artist = None
+            if sess.vibe_mode == "lock":
+                sess.vibe_mode = "drift"
+            if sess.session_label and sess.session_label.startswith("🔒 "):
+                sess.session_label = sess.session_label[2:].strip()
             res = {
                 "summary": "Artist lock cleared — drifting freely again.",
                 "locked_artist": None,
-                "vibe_mode": self.vibe_mode,
-                "session_label": self.session_label,
+                "vibe_mode": sess.vibe_mode,
+                "session_label": sess.session_label,
                 "tracks": [],
             }
         self._save_state()
@@ -1204,15 +1381,17 @@ class SonicEngine:
         text: str,
         now_playing: dict[str, Any] | None = None,
         alt_text: str | None = None,
+        client_id: str = "desktop",
     ) -> dict[str, Any]:
         self.reload_if_grown()
         raw = (text or "").strip()
         if not raw:
+            info = self.get_session_info(client_id)
             return {
                 "summary": "Fresh picks from your library.",
-                "tracks": self.next_tracks(15),
-                "session_active": self.session_vec is not None,
-                "session_label": self.session_label,
+                "tracks": self.next_tracks(15, client_id=client_id),
+                "session_active": info["session_active"],
+                "session_label": info["session_label"],
             }
 
         with self._lock:
@@ -1280,13 +1459,14 @@ class SonicEngine:
                 default_summary = "Stopped AI radio — switching back to your local library."
             else:
                 default_summary = f"Heard '{raw}' → {intent}."
+            info = self.get_session_info(client_id)
             return {
                 "summary": plan["explanation"] or default_summary,
                 "control_action": intent,
                 "tracks": [],
                 "plan": plan,
-                "session_active": self.session_vec is not None,
-                "session_label": self.session_label,
+                "session_active": info["session_active"],
+                "session_label": info["session_label"],
             }
 
         if intent == "lock_artist":
@@ -1299,17 +1479,18 @@ class SonicEngine:
                 )
             )
             if not target:
+                info = self.get_session_info(client_id)
                 return {
                     "summary": "Say an artist name or play a library track first to lock.",
                     "control_action": "ignore",
                     "tracks": [],
                     "plan": plan,
-                    "session_active": self.session_vec is not None,
-                    "session_label": self.session_label,
-                    "locked_artist": self.locked_artist,
-                    "vibe_mode": self.vibe_mode,
+                    "session_active": info["session_active"],
+                    "session_label": info["session_label"],
+                    "locked_artist": info["locked_artist"],
+                    "vibe_mode": info["vibe_mode"],
                 }
-            res = self.set_artist_lock(target)
+            res = self.set_artist_lock(target, client_id=client_id)
             already_playing = bool(
                 now_playing
                 and not now_playing.get("is_generated")
@@ -1325,7 +1506,7 @@ class SonicEngine:
             }
 
         if intent == "unlock_artist":
-            res = self.set_artist_lock(None)
+            res = self.set_artist_lock(None, client_id=client_id)
             return {
                 **res,
                 "control_action": "unlock_artist",
@@ -1333,29 +1514,31 @@ class SonicEngine:
             }
 
         if intent == "freeform":
-            res = self.start_freeform(count=20)
+            res = self.start_freeform(count=20, client_id=client_id)
             res["plan"] = plan
             return res
 
         if intent == "mood" and plan.get("mood"):
-            res = self.play_filter(mood=str(plan["mood"]), count=20)
+            res = self.play_filter(mood=str(plan["mood"]), count=20, client_id=client_id)
             res["plan"] = plan
             return res
 
         if intent == "bridge" and plan.get("bridge_from") and plan.get("bridge_to"):
             with self._lock:
-                self.locked_artist = None
-                if self.vibe_mode == "lock":
-                    self.vibe_mode = "drift"
-            res = self._bridge_command(str(plan["bridge_from"]), str(plan["bridge_to"]))
+                sess = self._get_session_locked(client_id)
+                sess.locked_artist = None
+                if sess.vibe_mode == "lock":
+                    sess.vibe_mode = "drift"
+            res = self._bridge_command(str(plan["bridge_from"]), str(plan["bridge_to"]), client_id=client_id)
             res["plan"] = plan
             return res
 
         # Intent == "play": Tier 1 (preferred hit tracks) -> Tier 2 (album/era) -> Tier 3 (related artists + CLAP)
         with self._lock:
-            self.locked_artist = None
-            if self.vibe_mode == "lock":
-                self.vibe_mode = "drift"
+            sess = self._get_session_locked(client_id)
+            sess.locked_artist = None
+            if sess.vibe_mode == "lock":
+                sess.vibe_mode = "drift"
         artist_indices = self._find_artist_indices(plan["artists"])
         year_min = plan["year_min"]
         year_max = plan["year_max"]
@@ -1414,10 +1597,12 @@ class SonicEngine:
             top_title = top_item["title"]
             centroid = _norm(self.mat[top_idx])
             with self._lock:
-                self.session_vec = centroid
-                self.session_context = f"artist:{top_artist.lower()}"
-                self.active_mood = None
-                self.session_label = f"{top_artist} — {top_title}"
+                sess = self._get_session_locked(client_id)
+                sess.session_vec = centroid
+                sess.session_context = f"artist:{top_artist.lower()}"
+                sess.active_mood = None
+                sess.session_label = f"{top_artist} — {top_title}"
+                s_label = sess.session_label
             self._save_state()
 
             results = []
@@ -1448,6 +1633,7 @@ class SonicEngine:
                 year_min=year_min,
                 year_max=year_max,
                 version_preference=version_pref,
+                client_id=client_id,
             )
             results.extend(neighbors)
 
@@ -1461,7 +1647,7 @@ class SonicEngine:
                 "tracks": results,
                 "plan": plan,
                 "session_active": True,
-                "session_label": self.session_label,
+                "session_label": s_label,
             }
 
         if artist_indices:
@@ -1479,10 +1665,12 @@ class SonicEngine:
             era_label = f" ({year_min}–{year_max})" if year_min and year_max else ""
             ver_label = f" [{version_pref}]" if version_pref in {"studio", "live", "acoustic"} else ""
             with self._lock:
-                self.session_vec = centroid
-                self.session_context = f"artist:{artist_label.lower()}"
-                self.active_mood = None
-                self.session_label = f"{artist_label}{era_label}{ver_label}"
+                sess = self._get_session_locked(client_id)
+                sess.session_vec = centroid
+                sess.session_context = f"artist:{artist_label.lower()}"
+                sess.active_mood = None
+                sess.session_label = f"{artist_label}{era_label}{ver_label}"
+                s_label = sess.session_label
             self._save_state()
 
             results: list[dict[str, Any]] = []
@@ -1509,6 +1697,7 @@ class SonicEngine:
                 year_min=year_min,
                 year_max=year_max,
                 version_preference=version_pref,
+                client_id=client_id,
             )
             results.extend(neighbors)
 
@@ -1521,14 +1710,17 @@ class SonicEngine:
                 "tracks": results,
                 "plan": plan,
                 "session_active": True,
-                "session_label": self.session_label,
+                "session_label": s_label,
             }
 
         # No primary artist in library: use LLM's rich acoustic descriptor for CLAP + related_artists boost
         qvec = self.encode_text(plan["sonic_descriptor"])
         with self._lock:
-            self.session_vec = qvec
-            self.session_label = f"Vibe: {raw[:42]}"
+            sess = self._get_session_locked(client_id)
+            sess.session_vec = qvec
+            sess.session_label = f"Vibe: {raw[:42]}"
+            s_label = sess.session_label
+        self._save_state()
 
         tracks = self._rank_from_vector(
             qvec,
@@ -1539,6 +1731,7 @@ class SonicEngine:
             year_min=year_min,
             year_max=year_max,
             version_preference=version_pref,
+            client_id=client_id,
         )
         summary = plan["explanation"] or f"[{plan['engine']}] CLAP vibe search: {plan['sonic_descriptor']}"
         return {
@@ -1546,7 +1739,7 @@ class SonicEngine:
             "tracks": tracks,
             "plan": plan,
             "session_active": True,
-            "session_label": self.session_label,
+            "session_label": s_label,
         }
 
     def _rank_from_vector(
@@ -1561,12 +1754,14 @@ class SonicEngine:
         version_preference: str = "studio",
         boost_genres: tuple[str, ...] = (),
         penalize_genres: tuple[str, ...] = (),
+        client_id: str = "desktop",
     ) -> list[dict[str, Any]]:
         exclude = set(exclude_ids or ())
         rel_set = related_artists or set()
         with self._lock:
             if len(self.meta) == 0:
                 return []
+            sess = self._get_session_locked(client_id)
             raw_scores = self.mat @ vec
             ranked_scores = raw_scores.copy()
 
@@ -1592,15 +1787,15 @@ class SonicEngine:
                 elif version_preference == "live" and _version_kind(item["title"], item["album"], item["rel_path"]) == "live":
                     ranked_scores[i] += 0.04
 
-            if self.vibe_mode == "drift":
+            if sess.vibe_mode == "drift":
                 jitter = self.rng.normal(0.0, 0.025, size=raw_scores.shape).astype(np.float32)
                 ranked_scores = ranked_scores + jitter
-            elif self.vibe_mode == "explore":
+            elif sess.vibe_mode == "explore":
                 jitter = self.rng.normal(0.0, 0.065, size=raw_scores.shape).astype(np.float32)
                 ranked_scores = ranked_scores + jitter
 
-            recent_artist_set = set(self.recent_artists)
-            recent_id_set = set(self.recent_ids)
+            recent_artist_set = set(sess.recent_artists)
+            recent_id_set = set(sess.recent_ids)
             banned = self.banned_ids
             order = np.argsort(-ranked_scores)
 
@@ -1619,7 +1814,7 @@ class SonicEngine:
                     if tid in exclude or tid in banned or tid in recent_id_set:
                         continue
                     artist_key = item["artist"].lower()
-                    if self.vibe_mode != "lock" and pass_num == 0:
+                    if sess.vibe_mode != "lock" and pass_num == 0:
                         if artist_key in recent_artist_set or artist_key in picked_artists:
                             continue
                     label = reason
@@ -1632,13 +1827,16 @@ class SonicEngine:
                     break
             return picked
 
-    def next_tracks(self, count: int = 15, exclude_ids: set[int] | None = None) -> list[dict[str, Any]]:
+    def next_tracks(
+        self, count: int = 15, exclude_ids: set[int] | None = None, client_id: str = "desktop"
+    ) -> list[dict[str, Any]]:
         self.reload_if_grown()
         with self._lock:
             if len(self.meta) == 0:
                 return []
-            locked = self.locked_artist
-            recent_id_set = set(self.recent_ids)
+            sess = self._get_session_locked(client_id)
+            locked = sess.locked_artist
+            recent_id_set = set(sess.recent_ids)
         if locked:
             indices = self._find_artist_indices([locked])
             if indices:
@@ -1651,26 +1849,30 @@ class SonicEngine:
                     for idx in pool[:count]
                 ]
         with self._lock:
-            if self.session_vec is None:
+            sess = self._get_session_locked(client_id)
+            if sess.session_vec is None:
                 valid = np.flatnonzero(self.canonical_mask)
                 if valid.size == 0:
                     return []
                 seed_idx = int(self.rng.choice(valid))
-                self.session_vec = self.mat[seed_idx].copy()
+                sess.session_vec = self.mat[seed_idx].copy()
                 seed_item = self.meta[seed_idx]
-                self.session_label = f"Drift from {seed_item['artist']}"
-            vec = self.session_vec.copy()
-        return self._rank_from_vector(vec, count=count, exclude_ids=exclude_ids, reason="Vibe Compass")
+                sess.session_label = f"Drift from {seed_item['artist']}"
+            vec = sess.session_vec.copy()
+        return self._rank_from_vector(
+            vec, count=count, exclude_ids=exclude_ids, reason="Vibe Compass", client_id=client_id
+        )
 
-    def mark_played(self, track_id: int) -> None:
+    def mark_played(self, track_id: int, client_id: str = "desktop") -> None:
         with self._lock:
-            self.recent_ids.append(int(track_id))
+            sess = self._get_session_locked(client_id)
+            sess.recent_ids.append(int(track_id))
             idx = self.id_to_idx.get(int(track_id))
             if idx is not None:
-                self.recent_artists.append(self.meta[idx]["artist"].lower())
+                sess.recent_artists.append(self.meta[idx]["artist"].lower())
         self._save_state()
 
-    def record_feedback(self, track_id: int, event: str) -> dict[str, Any]:
+    def record_feedback(self, track_id: int, event: str, client_id: str = "desktop") -> dict[str, Any]:
         ev = (event or "").strip().lower()
         tid = int(track_id)
         conn = connect_db(self.db_path)
@@ -1685,31 +1887,33 @@ class SonicEngine:
 
         replacement: list[dict[str, Any]] = []
         with self._lock:
-            self.recent_ids.append(tid)
+            sess = self._get_session_locked(client_id)
+            sess.recent_ids.append(tid)
             if ev == "ban":
                 self.banned_ids.add(tid)
             idx = self.id_to_idx.get(tid)
             if idx is not None:
                 tv = self.mat[idx]
-                self.recent_artists.append(self.meta[idx]["artist"].lower())
-                if self.session_vec is None:
-                    self.session_vec = tv.copy() if ev in {"star", "complete"} else _norm(-tv)
+                sess.recent_artists.append(self.meta[idx]["artist"].lower())
+                if sess.session_vec is None:
+                    sess.session_vec = tv.copy() if ev in {"star", "complete"} else _norm(-tv)
                 elif ev in {"skip_early", "ban"}:
-                    self.session_vec = _norm(self.session_vec - 0.45 * tv)
+                    sess.session_vec = _norm(sess.session_vec - 0.45 * tv)
                 elif ev in {"star", "complete"}:
-                    self.session_vec = _norm(0.75 * self.session_vec + 0.25 * tv)
-                if self.session_vec is not None:
-                    self._remember_context_vec_locked(self.session_context, self.session_vec)
+                    sess.session_vec = _norm(0.75 * sess.session_vec + 0.25 * tv)
+                if sess.session_vec is not None:
+                    self._remember_context_vec_locked(sess.session_context, sess.session_vec, sess=sess)
+            s_active = sess.session_vec is not None
         self._save_state()
 
         if ev in {"skip_early", "ban", "skip_mid"}:
-            replacement = self.next_tracks(12, exclude_ids={tid})
+            replacement = self.next_tracks(12, exclude_ids={tid}, client_id=client_id)
 
         return {
             "ok": True,
             "event": ev,
             "track_id": tid,
-            "session_active": self.session_vec is not None,
+            "session_active": s_active,
             "replacement_tracks": replacement,
         }
 

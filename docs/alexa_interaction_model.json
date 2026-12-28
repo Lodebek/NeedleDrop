@@ -1,0 +1,216 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "needle drop",
+      "intents": [
+        {
+          "name": "CommandIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "play {query}",
+            "play some {query}",
+            "play me {query}",
+            "play me some {query}",
+            "put on {query}",
+            "put on some {query}",
+            "give me {query}",
+            "give me some {query}",
+            "listen to {query}",
+            "i want to hear {query}",
+            "i want {query}",
+            "let's hear {query}",
+            "switch to {query}",
+            "change to {query}",
+            "change artist to {query}",
+            "change the music to {query}",
+            "queue {query}",
+            "find {query}",
+            "spin {query}",
+            "drop {query}",
+            "dj {query}",
+            "ask dj {query}",
+            "songs by {query}",
+            "music by {query}"
+          ]
+        },
+        {
+          "name": "MoodIntent",
+          "slots": [
+            {
+              "name": "mood",
+              "type": "NEEDLEDROP_MOOD"
+            }
+          ],
+          "samples": [
+            "{mood}",
+            "{mood} mood",
+            "{mood} music",
+            "{mood} mode",
+            "{mood} mix",
+            "play {mood}",
+            "play {mood} mood",
+            "play {mood} music",
+            "put on {mood} music",
+            "switch to {mood}",
+            "set mood to {mood}",
+            "i'm in a {mood} mood"
+          ]
+        },
+        {
+          "name": "FreeformIntent",
+          "slots": [],
+          "samples": [
+            "freeform",
+            "free form",
+            "freeform mode",
+            "go freeform",
+            "clear mood",
+            "exit mood",
+            "no mood",
+            "random music",
+            "play anything",
+            "surprise me"
+          ]
+        },
+        {
+          "name": "LockArtistIntent",
+          "slots": [
+            {
+              "name": "artist",
+              "type": "AMAZON.MusicGroup"
+            }
+          ],
+          "samples": [
+            "lock",
+            "lock this artist",
+            "lock artist",
+            "lock on this artist",
+            "stay on this artist",
+            "keep playing this artist",
+            "lock {artist}",
+            "lock onto {artist}",
+            "only play {artist}",
+            "stay on {artist}"
+          ]
+        },
+        {
+          "name": "UnlockArtistIntent",
+          "slots": [],
+          "samples": [
+            "unlock",
+            "unlock artist",
+            "unlock this artist",
+            "clear lock",
+            "remove lock",
+            "stop locking",
+            "stop locking artist"
+          ]
+        },
+        {
+          "name": "StarIntent",
+          "slots": [],
+          "samples": [
+            "star",
+            "star this",
+            "star this song",
+            "star this track",
+            "favorite this",
+            "keep this",
+            "save this",
+            "save this song",
+            "love this",
+            "love this song"
+          ]
+        },
+        {
+          "name": "RiffIntent",
+          "slots": [],
+          "samples": [
+            "riff",
+            "riff this",
+            "riff on this",
+            "riff on this track",
+            "riff on this song",
+            "generate a riff",
+            "make something like this",
+            "create something like this"
+          ]
+        },
+        {
+          "name": "WhatsPlayingIntent",
+          "slots": [],
+          "samples": [
+            "what's playing",
+            "what is playing",
+            "what song is this",
+            "what track is this",
+            "who is this",
+            "who plays this",
+            "who sings this",
+            "name that tune",
+            "what am i listening to"
+          ]
+        },
+        {
+          "name": "MoreLikeThisIntent",
+          "slots": [],
+          "samples": [
+            "more like this",
+            "play more like this",
+            "keep this vibe",
+            "stay in this vibe",
+            "sounds like this",
+            "similar songs"
+          ]
+        },
+        {
+          "name": "StopAIIntent",
+          "slots": [],
+          "samples": [
+            "stop ai",
+            "stop generating",
+            "stop riffing",
+            "exit ai",
+            "back to library",
+            "back to my library"
+          ]
+        },
+        { "name": "AMAZON.PauseIntent", "samples": [] },
+        { "name": "AMAZON.ResumeIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.NextIntent", "samples": [] },
+        { "name": "AMAZON.PreviousIntent", "samples": [] },
+        { "name": "AMAZON.StartOverIntent", "samples": [] },
+        { "name": "AMAZON.RepeatIntent", "samples": [] },
+        { "name": "AMAZON.LoopOnIntent", "samples": [] },
+        { "name": "AMAZON.LoopOffIntent", "samples": [] },
+        { "name": "AMAZON.ShuffleOnIntent", "samples": [] },
+        { "name": "AMAZON.ShuffleOffIntent", "samples": [] },
+        { "name": "AMAZON.NavigateHomeIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] }
+      ],
+      "types": [
+        {
+          "name": "NEEDLEDROP_MOOD",
+          "values": [
+            { "name": { "value": "gym", "synonyms": ["workout", "work out"] } },
+            { "name": { "value": "driving", "synonyms": ["drive", "car", "road trip"] } },
+            { "name": { "value": "morning", "synonyms": ["wake up", "coffee"] } },
+            { "name": { "value": "focus", "synonyms": ["study", "work"] } },
+            { "name": { "value": "chill", "synonyms": ["relax", "relaxed", "mellow"] } },
+            { "name": { "value": "upbeat", "synonyms": ["happy", "party", "energy"] } },
+            { "name": { "value": "acoustic", "synonyms": ["unplugged"] } },
+            { "name": { "value": "late night", "synonyms": ["night", "midnight"] } }
+          ]
+        }
+      ]
+    }
+  }
+}
