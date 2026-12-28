@@ -88,8 +88,11 @@
           "samples": [
             "lock",
             "lock this artist",
+            "lock the artist",
+            "lock current artist",
             "lock artist",
             "lock on this artist",
+            "lock onto this artist",
             "stay on this artist",
             "keep playing this artist",
             "lock {artist}",
@@ -104,6 +107,8 @@
           "samples": [
             "unlock",
             "unlock artist",
+            "unlock the artist",
+            "unlock current artist",
             "unlock this artist",
             "clear lock",
             "remove lock",

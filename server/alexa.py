@@ -336,7 +336,10 @@ def _response(
 ) -> dict[str, Any]:
     resp: dict[str, Any] = {"shouldEndSession": end_session}
     if say:
-        resp["outputSpeech"] = _speech(say)
+        text = say.strip()
+        if "needledrop" not in text.lower():
+            text = f"NeedleDrop. {text}"
+        resp["outputSpeech"] = _speech(text)
     if reprompt:
         resp["reprompt"] = {"outputSpeech": _speech(reprompt)}
     if directives:
@@ -870,12 +873,22 @@ class AlexaSkillHandler:
         rtype = str(req.get("type") or "")
 
         if rtype == "LaunchRequest":
+            print(f"[alexa] dev={dev.client_id} type=LaunchRequest", flush=True)
             return self._handle_launch(dev, base_url)
 
         if rtype == "IntentRequest":
             intent = req.get("intent") or {}
             name = str(intent.get("name") or "")
             slots = intent.get("slots") or {}
+            slot_vals = {
+                k: v.get("value")
+                for k, v in slots.items()
+                if isinstance(v, dict) and v.get("value")
+            }
+            print(
+                f"[alexa] dev={dev.client_id} type=IntentRequest intent={name} slots={slot_vals}",
+                flush=True,
+            )
 
             if name == "CommandIntent":
                 q = str(((slots.get("query") or {}).get("value")) or "").strip()
