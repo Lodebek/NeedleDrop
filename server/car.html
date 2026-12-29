@@ -306,6 +306,7 @@ let lastProgressAt = 0;
 let trackStartedAt = 0;
 let consecutiveAutoSkips = 0;
 let recoveryBusy = false;
+let internalTransition = false;
 let genPollTimer = null;
 let wsPingTimer = null;
 let wsReconnectTimer = null;
@@ -561,6 +562,7 @@ function logPlaybackIssue(eventName, detail = "") {
 
 function recoverOrSkipCurrent(reason) {
   if (recoveryBusy || userPaused || !current) return;
+  if (reason !== "media_error" && activeAudio.paused) return;
   recoveryBusy = true;
   try {
     if (audioRetryCount < 2) {
@@ -570,19 +572,24 @@ function recoverOrSkipCurrent(reason) {
       toast(`↻ Reconnecting (${audioRetryCount}/2)...`);
       const resumeAt = lastProgressTime > 3 ? lastProgressTime : 0;
       const el = activeAudio;
-      el.src = streamUrlFor(current, true);
-      el.load();
-      if (resumeAt > 0) {
-        const onMeta = () => {
-          try { el.currentTime = resumeAt; } catch (_) {}
-          if (el.removeEventListener) el.removeEventListener("loadedmetadata", onMeta);
-        };
-        el.addEventListener("loadedmetadata", onMeta);
+      internalTransition = true;
+      try {
+        el.src = streamUrlFor(current, true);
+        el.load();
+        if (resumeAt > 0) {
+          const onMeta = () => {
+            try { el.currentTime = resumeAt; } catch (_) {}
+            if (el.removeEventListener) el.removeEventListener("loadedmetadata", onMeta);
+          };
+          el.addEventListener("loadedmetadata", onMeta);
+        }
+        lastProgressAt = Date.now();
+        trackStartedAt = Date.now();
+        const p = el.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } finally {
+        internalTransition = false;
       }
-      lastProgressAt = Date.now();
-      trackStartedAt = Date.now();
-      const p = el.play();
-      if (p && typeof p.catch === "function") p.catch(() => {});
       return;
     }
     logPlaybackIssue("auto_skip", reason);
@@ -661,7 +668,7 @@ function upsertAiTrackUpNext(track, { afterCurrent = true, autoPlay = false } = 
   }
   queue.splice(pos, 0, track);
   renderList();
-  if (autoPlay || waitingForAi || !current || activeAudio.ended) {
+  if (!userPaused && (autoPlay || waitingForAi || !current || activeAudio.ended)) {
     waitingForAi = false;
     currentIdx = pos;
     playTrack(track, true);
@@ -1047,60 +1054,65 @@ async function playTrack(t, pushHist = false) {
     !standbyAudio.error &&
     standbyAudio.readyState >= 2
   );
-  if (canSwap) {
-    lastTrackWasPrefetched = true;
-    const oldEl = activeAudio;
-    try {
-      oldEl.pause();
-      if (oldEl.removeAttribute) oldEl.removeAttribute("src");
-      oldEl.src = "";
-      oldEl.load();
-    } catch (_) {}
-    activeAudio = standbyAudio;
-    standbyAudio = oldEl;
-    standbyTrackId = null;
-    standbyQuality = null;
-    try {
-      await activeAudio.play();
-    } catch (e) {
-      if (e && e.name === "NotAllowedError") {
-        // Fallback to already-unlocked element (hits server cache + HTTP cache)
-        lastTrackWasPrefetched = false;
-        const swapped = activeAudio;
-        activeAudio = standbyAudio;
-        standbyAudio = swapped;
-        activeAudio.src = streamUrlFor(t);
-        activeAudio.load();
-        try {
-          await activeAudio.play();
-        } catch (e2) {
-          if (e2 && e2.name === "NotAllowedError") {
-            userPaused = true;
-            setPlayState("paused", "❚❚ PAUSED");
-            toast("Tap ▶ PLAY to start audio.");
-          } else {
-            toast("Audio error: " + ((e2 && (e2.message || e2.name)) || "could not play"));
+  internalTransition = true;
+  try {
+    if (canSwap) {
+      lastTrackWasPrefetched = true;
+      const oldEl = activeAudio;
+      activeAudio = standbyAudio;
+      standbyAudio = oldEl;
+      standbyTrackId = null;
+      standbyQuality = null;
+      try {
+        oldEl.pause();
+        if (oldEl.removeAttribute) oldEl.removeAttribute("src");
+        oldEl.src = "";
+        oldEl.load();
+      } catch (_) {}
+      try {
+        await activeAudio.play();
+      } catch (e) {
+        if (e && e.name === "NotAllowedError") {
+          // Fallback to already-unlocked element (hits server cache + HTTP cache)
+          lastTrackWasPrefetched = false;
+          const swapped = activeAudio;
+          activeAudio = standbyAudio;
+          standbyAudio = swapped;
+          activeAudio.src = streamUrlFor(t);
+          activeAudio.load();
+          try {
+            await activeAudio.play();
+          } catch (e2) {
+            if (e2 && e2.name === "NotAllowedError") {
+              userPaused = true;
+              setPlayState("paused", "❚❚ PAUSED");
+              toast("Tap ▶ PLAY to start audio.");
+            } else {
+              toast("Audio error: " + ((e2 && (e2.message || e2.name)) || "could not play"));
+            }
           }
+        } else {
+          toast("Audio error: " + ((e && (e.message || e.name)) || "could not play"));
         }
-      } else {
-        toast("Audio error: " + ((e && (e.message || e.name)) || "could not play"));
+      }
+    } else {
+      lastTrackWasPrefetched = false;
+      activeAudio.src = streamUrlFor(t);
+      activeAudio.load();
+      try {
+        await activeAudio.play();
+      } catch (e) {
+        if (e && e.name === "NotAllowedError") {
+          userPaused = true;
+          setPlayState("paused", "❚❚ PAUSED");
+          toast("Tap ▶ PLAY to start audio.");
+        } else {
+          toast("Audio error: " + ((e && (e.message || e.name)) || "could not play"));
+        }
       }
     }
-  } else {
-    lastTrackWasPrefetched = false;
-    activeAudio.src = streamUrlFor(t);
-    activeAudio.load();
-    try {
-      await activeAudio.play();
-    } catch (e) {
-      if (e && e.name === "NotAllowedError") {
-        userPaused = true;
-        setPlayState("paused", "❚❚ PAUSED");
-        toast("Tap ▶ PLAY to start audio.");
-      } else {
-        toast("Audio error: " + ((e && (e.message || e.name)) || "could not play"));
-      }
-    }
+  } finally {
+    internalTransition = false;
   }
   syncPlayBtn();
   prefetchUpcoming();
@@ -1346,7 +1358,7 @@ function connectWs() {
           if (m.epoch && aiEpoch && m.epoch < aiEpoch) return;
           upsertAiTrackUpNext(m.track, {
             afterCurrent: Boolean(m.after_current && current && !activeAudio.paused && !activeAudio.ended),
-            autoPlay: Boolean(m.auto_play || waitingForAi || activeAudio.paused || activeAudio.ended || !current),
+            autoPlay: Boolean(!userPaused && (m.auto_play || waitingForAi || activeAudio.ended || !current)),
           });
         } else if (m.status === "stopped") {
           aiRadioActive = false;
@@ -1457,13 +1469,24 @@ async function toggleTalk() {
 function bindAudioEvents(el) {
   el.addEventListener("play", () => {
     if (el !== activeAudio) return;
+    if (!internalTransition) {
+      userPaused = false;
+      lastProgressAt = Date.now();
+    }
     syncPlayBtn();
     updateMediaSession(current);
   });
   el.addEventListener("pause", () => {
     if (el !== activeAudio) return;
+    if (!el.ended && !internalTransition) {
+      userPaused = true;
+      if (standbyTimer) {
+        clearTimeout(standbyTimer);
+        standbyTimer = null;
+      }
+      setPlayState("paused", "❚❚ PAUSED");
+    }
     syncPlayBtn();
-    if (userPaused && !el.ended) setPlayState("paused", "❚❚ PAUSED");
     saveLocalPlaybackState(true);
     updateMediaSession(current);
   });
@@ -1516,7 +1539,7 @@ function bindAudioEvents(el) {
     saveLocalPlaybackState(false);
   });
   el.addEventListener("ended", () => {
-    if (el !== activeAudio) return;
+    if (el !== activeAudio || userPaused) return;
     skipTrack("complete");
   });
 }
@@ -1524,7 +1547,7 @@ bindAudioEvents(audioA);
 bindAudioEvents(audioB);
 
 setInterval(() => {
-  if (!current || userPaused || activeAudio.ended) return;
+  if (!current || userPaused || activeAudio.paused || activeAudio.ended || internalTransition) return;
   if (activeAudio.currentTime > lastProgressTime + 0.25) {
     if (audioRetryCount > 0) logPlaybackIssue("recovered", "resumed_after_retry");
     lastProgressTime = activeAudio.currentTime;
